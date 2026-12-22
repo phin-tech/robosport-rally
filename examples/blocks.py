@@ -36,11 +36,63 @@ game = {}
 me = {}  # the robot being programmed, where its program so far should leave it
 used = set()
 maps = {}
+seen = {}  # what each enemy has done so far, by robot id
 
 
 def start(new_game):
     global game, used, maps
     game, used, maps = new_game, set(), {}
+    watch()
+
+
+def watch():
+    last = game['last']  # None on turn 1
+    for r in game['state']['robots']:
+        if r['seat'] == game['you']:
+            continue
+        s = seen.setdefault(r['id'], {'used': {}, 'just_used': [], 'path': [], 'destroyed': 0})
+        s['path'].append((r['x'], r['y']))
+        if last:
+            slots = last['orders'][r['seat']][r['kind']]
+            s['just_used'] = [slot['a'] for slot in slots if slot and 'a' in slot]
+            for action in s['just_used']:
+                s['used'][action] = s['used'].get(action, 0) + 1
+            s['destroyed'] += len([e for e in last['events'] if e['t'] == 'die' and e['id'] == r['id']])
+
+
+def enemies(who):
+    """Every enemy, or with a number on the end only that kind: enemy0 is a Scout."""
+    return [r for r in game['state']['robots'] if r['seat'] != game['you'] and who in ('enemy', 'enemy' + str(r['kind']))]
+
+
+def find(who):
+    """The nearest of them, and only one that's out of the match if all of them are."""
+    x, y, _ = me['at']
+    return min(enemies(who), key=lambda r: (not r['alive'], abs(r['x'] - x) + abs(r['y'] - y)))
+
+
+def enemy_alive(who):
+    return find(who)['alive']
+
+
+def enemy_moved(who):
+    path = seen[find(who)['id']]['path']
+    return len(path) > 1 and path[-1] != path[-2]
+
+
+def enemy_just_used(who, action):
+    return action in seen[find(who)['id']]['just_used']
+
+
+def enemy_used(who, action):
+    return seen[find(who)['id']]['used'].get(action, 0)
+
+
+def enemy_number(who, what):
+    robot = find(who)
+    if what == 'health':
+        return robot['hp'] if robot['alive'] else 0
+    return seen[robot['id']]['destroyed']
 
 
 def choose(kind):
@@ -69,8 +121,8 @@ def targets(thing):
         thing = {'rally': 'checkpoint', 'salvage': 'scrap', 'survival': 'enemy'}[game['mode']]
     if thing == 'scrap':
         return [(square % 15, square // 15) for square in state['salvage']]
-    if thing == 'enemy':
-        return [(r['x'], r['y']) for r in state['robots'] if r['alive'] and r['seat'] != game['you']]
+    if thing.startswith('enemy'):
+        return [(r['x'], r['y']) for r in enemies(thing) if r['alive']]
     sign = '+' if thing == 'repair' else str(1 + state['score'][game['you']] % 3)
     return [(x, y) for y in range(11) for x in range(15) if tile(x, y) == sign]
 
@@ -191,14 +243,14 @@ def play(name):
     put(found[0] if found else None)
 
 
-def use(action):
+def use(action, who='enemy'):
     cost = 2 if action in ('burst', 'lob') else 1
     if full() or me['energy'] < cost or SPECIAL.get(action, me['kind']) != me['kind']:
         return
     slot = {'a': action}
     if action == 'lob':
         x, y, _ = me['at']
-        near = [(abs(ex - x) + abs(ey - y), ex, ey) for ex, ey in targets('enemy')]
+        near = [(abs(ex - x) + abs(ey - y), ex, ey) for ex, ey in targets(who)]
         if not near or min(near)[0] > 6:
             return
         _, slot['x'], slot['y'] = min(near)

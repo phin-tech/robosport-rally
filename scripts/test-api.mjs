@@ -118,6 +118,26 @@ const [, blocks] = await call("POST", "/api/bot/test", token, { code: readFileSy
 assert.deepEqual(blocks.problems, []);
 const [, every] = await call("POST", "/api/bot/test", token, { code: readFileSync("scripts/editor/every-block.py", "utf8"), matches: 18 });
 assert.deepEqual(every.problems, []);
+// What the blocks remember about enemies has to agree with the match.
+const spy = `${readFileSync("scripts/editor/every-block.py", "utf8")}
+inner = think
+def think(g):
+    orders = inner(g)
+    print('SPY', [[enemy_used(w, 'guard') + enemy_used(w, 'blast'), enemy_number(w, 'destroyed'), enemy_number(w, 'health')] for w in ('enemy0', 'enemy1', 'enemy2')])
+    return orders
+`;
+const [, spied] = await call("POST", "/api/bot/test", token, { code: spy, mode: 0, map: 2 });
+assert.deepEqual(spied.problems, []);
+const reports = [...spied.printed.matchAll(/SPY (.*)/g)].map((m) => JSON.parse(m[1]));
+assert.equal(reports.length, spied.turns.length);
+reports.forEach((report, i) => {
+  const past = spied.turns.slice(0, i), seat = 1 - spied.you;
+  assert.deepEqual(report, [0, 1, 2].map((kind) => {
+    const id = seat * 3 + kind, robot = (i ? past.at(-1).state : spied.start).robots[id];
+    return [past.flatMap((t) => t.orders[seat][kind]).filter((s) => ["guard", "blast"].includes(s?.a)).length,
+      past.flatMap((t) => t.events).filter((e) => e.t === "die" && e.id === id).length, robot.alive ? robot.hp : 0];
+  }), `turn ${i + 1}`);
+});
 const tag = (await fetch(server + "/bots/blocks.js")).headers.get("etag");
 assert.equal((await fetch(server + "/bots/blocks.js", { headers: { "if-none-match": `W/${tag}` } })).status, 304);
 console.log(`blocks: ${blocks.wins} won, ${blocks.losses} lost, ${blocks.draws} drawn, slowest ${blocks.slowest_ms} ms`);

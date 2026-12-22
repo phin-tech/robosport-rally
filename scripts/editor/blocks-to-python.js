@@ -3,8 +3,10 @@ import * as Blockly from "blockly";
 import { Order, pythonGenerator as python } from "blockly/python";
 import helpers from "./helpers.py";
 
-const HUE = { plan: "#a86400", move: "#2c6fc4", act: "#c93a2b", sense: "#1c7f78", logic: "#3f7a37", repeat: "#a3541c", math: "#5b57a6", variable: "#93407f" };
-const PLACES = [["the goal", "goal"], ["the nearest enemy", "enemy"], ["the next checkpoint", "checkpoint"], ["the nearest scrap", "scrap"], ["the nearest repair square", "repair"]];
+const HUE = { plan: "#a86400", move: "#2c6fc4", act: "#c93a2b", sense: "#1c7f78", enemy: "#4a5f70", logic: "#3f7a37", repeat: "#a3541c", math: "#5b57a6", variable: "#93407f" };
+const PLACES = [["the goal", "goal"], ["the nearest enemy", "enemy"], ["the enemy Scout", "enemy0"], ["the enemy Trooper", "enemy1"], ["the enemy Heavy", "enemy2"], ["the next checkpoint", "checkpoint"], ["the nearest scrap", "scrap"], ["the nearest repair square", "repair"]];
+const ENEMIES = PLACES.filter(([, name]) => name.startsWith("enemy"));
+const ACTIONS = ["blast", "guard", "brace", "dash", "burst", "lob"].map((a) => [a, a]);
 const CARDS = [["Move 1", "move1"], ["Move 2", "move2"], ["Move 3", "move3"], ["Back", "back"], ["Left", "left"], ["Right", "right"], ["U-turn", "uturn"], ["Slide left", "slidel"], ["Slide right", "slider"]];
 const ROBOTS = [["Scout", "0"], ["Trooper", "1"], ["Heavy", "2"]];
 
@@ -30,6 +32,12 @@ Blockly.common.defineBlocksWithJsonArray([
   is("bot_kind", "this is the %1", [pick("KIND", ROBOTS)], ""),
   count("bot_distance", "steps to %1", [pick("PLACE", PLACES)], "Round walls and pits. 99 if there's no way there."),
   count("bot_number", "%1", [pick("WHAT", [["my health", "health"], ["my energy left", "energy"], ["my empty slots", "slots"], ["turn number", "turn"], ["turns left", "turns_left"], ["our score", "our_score"], ["their score", "their_score"]])], ""),
+  does("bot_lob", "lob at %1 (Heavy only)", [pick("WHO", ENEMIES)], HUE.act, "Costs 2 energy and reaches 6 steps, over walls. Does nothing if they're further away."),
+  { ...count("bot_enemy_number", "%2 of %1", [pick("WHO", ENEMIES), pick("WHAT", [["health", "health"], ["times destroyed", "destroyed"]])], "Health is 0 while it's destroyed."), colour: HUE.enemy },
+  { ...count("bot_enemy_used", "times %1 used %2", [pick("WHO", ENEMIES), pick("ACTION", ACTIONS)], "Counted over the whole match so far."), colour: HUE.enemy },
+  { ...is("bot_enemy_just_used", "%1 used %2 last turn", [pick("WHO", ENEMIES), pick("ACTION", ACTIONS)], "Always false on turn 1."), colour: HUE.enemy },
+  { ...is("bot_enemy_moved", "%1 moved last turn", [pick("WHO", ENEMIES)], "Whether it ended the turn on another square."), colour: HUE.enemy },
+  { ...is("bot_enemy_alive", "%1 is running", [pick("WHO", ENEMIES)], "In survival, a destroyed robot is out for good."), colour: HUE.enemy },
   { type: "bot_fill", message0: "until the program is full", message1: "%1", args1: [{ type: "input_statement", name: "DO" }], colour: HUE.repeat, previousStatement: null, nextStatement: null, tooltip: "Repeats until all five slots are taken. Gives up after 20 tries." },
 ]);
 
@@ -49,6 +57,12 @@ gives("bot_can", "can_move_toward", "PLACE");
 gives("bot_have", "have_card", "CARD");
 gives("bot_distance", "distance", "PLACE");
 gives("bot_number", "number", "WHAT");
+to.bot_lob = (b) => `use('lob', ${field(b, "WHO")})\n`;
+to.bot_enemy_number = (b) => [`enemy_number(${field(b, "WHO")}, ${field(b, "WHAT")})`, Order.FUNCTION_CALL];
+to.bot_enemy_used = (b) => [`enemy_used(${field(b, "WHO")}, ${field(b, "ACTION")})`, Order.FUNCTION_CALL];
+to.bot_enemy_just_used = (b) => [`enemy_just_used(${field(b, "WHO")}, ${field(b, "ACTION")})`, Order.FUNCTION_CALL];
+gives("bot_enemy_moved", "enemy_moved", "WHO");
+gives("bot_enemy_alive", "enemy_alive", "WHO");
 to.bot_mode = (b) => [`game['mode'] == ${field(b, "MODE")}`, Order.RELATIONAL];
 to.bot_kind = (b) => [`me['kind'] == ${b.getFieldValue("KIND")}`, Order.RELATIONAL];
 to.bot_say = (b) => `print(${python.valueToCode(b, "WHAT", Order.NONE) || "''"})\n`;
@@ -111,8 +125,9 @@ const group = (name, colour, contents) => ({ kind: "category", name, colour, con
 export const TOOLBOX = { kind: "categoryToolbox", contents: [
   group("Robots", HUE.plan, ["bot_plan"]),
   group("Move", HUE.move, ["bot_toward", "bot_away", "bot_face", "bot_play", "bot_wait"]),
-  group("Act", HUE.act, ["bot_use"]),
+  group("Act", HUE.act, ["bot_use", "bot_lob"]),
   group("Look", HUE.sense, ["bot_enemy_ahead", "bot_can", "bot_ahead", "bot_have", "bot_mode", "bot_kind", "bot_distance", "bot_number"]),
+  group("Enemies", HUE.enemy, [b("bot_enemy_just_used", { fields: { ACTION: "guard" } }), "bot_enemy_moved", "bot_enemy_alive", "bot_enemy_number", b("bot_enemy_used", { fields: { ACTION: "guard" } })]),
   group("Decide", HUE.logic, ["controls_if", "controls_ifelse", b("logic_compare", { inputs: { B: num(1) } }), "logic_operation", "logic_negate"]),
   group("Repeat", HUE.repeat, ["bot_fill", b("controls_repeat_ext", { inputs: { TIMES: num(3) } })]),
   group("Numbers", HUE.math, ["math_number", b("math_arithmetic", { inputs: { A: num(1), B: num(1) } }), b("math_random_int", { inputs: { FROM: num(1), TO: num(6) } }), b("bot_say", { inputs: { WHAT: { shadow: b("text", { fields: { TEXT: "hello" } }) } } })]),
