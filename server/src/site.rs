@@ -4,22 +4,31 @@
 use crate::Hall;
 use axum::{
     Router,
+    extract::Path,
     http::{
         HeaderMap, StatusCode,
-        header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, RANGE},
+        header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE},
     },
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
-use std::sync::{Arc, LazyLock};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, LazyLock},
+};
 
 const API: &str = include_str!("../../docs/API.md");
 const SOURCE: &str = "https://github.com/phin-tech/robosport-rally/blob/main/";
 static REFERENCE: LazyLock<String> = LazyLock::new(reference);
 
 pub fn routes() -> Router<Arc<Hall>> {
-    let file = |kind: &'static str, body: &'static [u8]| get(move || async move { ([(CONTENT_TYPE, kind)], body) });
+    let file = |kind: &'static str, body: &'static [u8]| {
+        let mut hash = DefaultHasher::new();
+        body.hash(&mut hash);
+        let tag = format!("\"{:x}\"", hash.finish());
+        get(move |headers: HeaderMap| async move { checked(kind, body, &tag, &headers) })
+    };
     let markdown = || async { ([(CONTENT_TYPE, "text/markdown; charset=utf-8")], API).into_response() };
     let media = |kind: &'static str, body: &'static [u8]| {
         get(move |headers: HeaderMap| async move { ranged(kind, body, &headers) })
@@ -39,7 +48,9 @@ pub fn routes() -> Router<Arc<Hall>> {
         .route("/bots", get(|| async { Html(include_str!("../site/bots.html")) }))
         .route("/bots/bots.css", file("text/css", include_bytes!("../site/bots.css")))
         .route("/bots/bots.js", file("text/javascript", include_bytes!("../site/bots.js")))
-        .route("/bots/editor.js", media("text/javascript", include_bytes!("../site/editor.js")))
+        .route("/bots/editor.js", file("text/javascript", include_bytes!("../site/editor.js")))
+        .route("/bots/blocks.js", file("text/javascript", include_bytes!("../site/blocks.js")))
+        .route("/bots/media/{name}", get(blockly_media))
         .route("/bots/example.py", file("text/x-python; charset=utf-8", include_bytes!("../../examples/bot.py")))
         .route("/docs", get(|| async { Html(include_str!("../site/guide.html")) }))
         .route("/docs/api", get(|| async { Html(REFERENCE.as_str()) }))
@@ -49,6 +60,32 @@ pub fn routes() -> Router<Arc<Hall>> {
         .route("/docs/viewer.js", file("text/javascript", include_bytes!("../site/viewer.js")))
         .route("/docs/sample.json", file("application/json", include_bytes!("../site/sample.json")))
         .route("/docs/bold.ttf", file("font/ttf", include_bytes!("../../game/assets/fonts/BarlowCondensed-Bold.ttf")))
+}
+
+/// Browsers ask each time whether their copy is still good, so a release never mixes old files with new.
+fn checked(kind: &'static str, body: &'static [u8], tag: &str, headers: &HeaderMap) -> Response {
+    let base = [(ETAG, tag), (CACHE_CONTROL, "no-cache")];
+    // Something in between may have marked the tag as weak, with a W/ before it.
+    if headers.get(IF_NONE_MATCH).and_then(|t| t.to_str().ok()).is_some_and(|t| t.contains(tag)) {
+        return (StatusCode::NOT_MODIFIED, base).into_response();
+    }
+    (base, [(CONTENT_TYPE, kind)], body).into_response()
+}
+
+/// The few pictures that Blockly asks for.
+async fn blockly_media(Path(name): Path<String>) -> Response {
+    let (kind, body): (_, &'static [u8]) = match name.as_str() {
+        "sprites.svg" => ("image/svg+xml", include_bytes!("../site/blockly/sprites.svg")),
+        "delete-icon.svg" => ("image/svg+xml", include_bytes!("../site/blockly/delete-icon.svg")),
+        "dropdown-arrow.svg" => ("image/svg+xml", include_bytes!("../site/blockly/dropdown-arrow.svg")),
+        "foldout-icon.svg" => ("image/svg+xml", include_bytes!("../site/blockly/foldout-icon.svg")),
+        "resize-handle.svg" => ("image/svg+xml", include_bytes!("../site/blockly/resize-handle.svg")),
+        "handopen.cur" => ("image/x-icon", include_bytes!("../site/blockly/handopen.cur")),
+        "handclosed.cur" => ("image/x-icon", include_bytes!("../site/blockly/handclosed.cur")),
+        "handdelete.cur" => ("image/x-icon", include_bytes!("../site/blockly/handdelete.cur")),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(CONTENT_TYPE, kind), (CACHE_CONTROL, "public, max-age=86400")], body).into_response()
 }
 
 /// Safari only plays video from a server that can send part of a file.

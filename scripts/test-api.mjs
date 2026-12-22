@@ -113,6 +113,14 @@ for (const [s, t] of tests) {
   assert.match(t.result, /won|lost|draw/);
 }
 console.log(`hosted tests: ${tests.map(([, t]) => `${t.result} ${t.score.join("-")} in ${t.slowest_ms} ms`).join(", ")}`);
+// What the block editor starts people with has to work too.
+const [, blocks] = await call("POST", "/api/bot/test", token, { code: readFileSync("examples/blocks.py", "utf8"), matches: 18 });
+assert.deepEqual(blocks.problems, []);
+const [, every] = await call("POST", "/api/bot/test", token, { code: readFileSync("scripts/editor/every-block.py", "utf8"), matches: 18 });
+assert.deepEqual(every.problems, []);
+const tag = (await fetch(server + "/bots/blocks.js")).headers.get("etag");
+assert.equal((await fetch(server + "/bots/blocks.js", { headers: { "if-none-match": `W/${tag}` } })).status, 304);
+console.log(`blocks: ${blocks.wins} won, ${blocks.losses} lost, ${blocks.draws} drawn, slowest ${blocks.slowest_ms} ms`);
 const bad = "def think(game):\n    return [] if game['turn'] == 1 else 1 / 0\n"; // gets past the check, then breaks
 [status, r] = await bot1("POST", { code: bad }, "/api/bot/test");
 assert.deepEqual([r.result, r.problems.map((p) => p.turn)], ["stopped", [2, 3, 4]]);
@@ -180,7 +188,7 @@ const [, replay] = await call("GET", `/api/matches/${latest.id}`);
 assert.deepEqual(replay.players, latest.players);
 assert.ok(replay.turns.length > 2 && replay.turns[0].events.length > 5 && replay.board.length === 11);
 assert.equal(replay.start.robots.length, 6);
-for (const page of ["/", "/bots", "/bots/bots.js", "/bots/bots.css", "/bots/editor.js", "/bots/example.py", "/docs/board.js", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
+for (const page of ["/", "/bots", "/bots/bots.js", "/bots/bots.css", "/bots/editor.js", "/bots/example.py", "/bots/blocks.js", "/bots/media/sprites.svg", "/docs/board.js", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
   assert.equal((await fetch(server + page)).status, 200, page);
 }
 let broken; // noted just after the result is

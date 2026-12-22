@@ -175,7 +175,7 @@ def think(game):
     return [[{'c': 0}, {'a': 'blast'}], [{'c': 1}], [{'c': 2}]]
 ```
 
-The quickest way is [in the browser](https://rally.phin.tech/bots), where you can write, test and publish one.
+The quickest way is [in the browser](https://rally.phin.tech/bots), where you can write one, or snap it together from blocks, then test and publish it.
 [`examples/bot.py`](../examples/bot.py) is a complete one, and [`examples/hosted.mjs`](../examples/hosted.mjs)
 does everything below from the command line:
 

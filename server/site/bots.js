@@ -41,24 +41,101 @@ async function call(method, path, body) {
 
 // --- The editor ---
 
+// Blocks and Python each have a draft of their own, so switching never loses anything.
 const code = editor($("#editor"), {
   changed() {
     saved("rally.draft", code.text);
-    const name = $("#file");
-    if (/^Version \d+$/.test(name.textContent)) name.textContent += ", changed";
+    changed("python");
   },
   run: () => test(1),
 });
+let blocks = null; // the block editor, once somebody wants it
+let tools = null; // its module, which is big
+let mode = "python";
+const names = { python: "bot.py", blocks: "Your blocks" };
+const source = () => (mode === "blocks" ? blocks.python : code.text);
 
-function open(text, name) {
+let opened = ""; // the blocks as they were when they got their name
+function named(which, name) {
+  names[which] = name;
+  if (which === "blocks" && blocks) opened = JSON.stringify(blocks.blocks);
+  $("#file").textContent = names[mode];
+}
+function changed(which) {
+  if (!/^Version \d+$/.test(names[which])) return;
+  names[which] += ", changed";
+  $("#file").textContent = names[mode];
+}
+
+async function blockEditor() {
+  if (blocks) return;
+  const place = $("#blocks");
+  html("p", "", "Getting the blocks.", place);
+  try {
+    tools ??= await import("/bots/blocks.js");
+  } catch {
+    place.firstChild.textContent = "The blocks didn't load. Check your connection, then press Blocks again.";
+    throw new Error("The blocks didn't load.");
+  }
+  place.replaceChildren();
+  blocks = tools.blockEditor(place, {
+    changed() {
+      if (!blocks) return;
+      const now = JSON.stringify(blocks.blocks);
+      saved("rally.blocks", now);
+      if (now !== opened) changed("blocks");
+    },
+  });
+  let draft;
+  try { draft = JSON.parse(saved("rally.blocks")); } catch { /* not one of ours */ }
+  try { blocks.open(draft ?? tools.STARTER, { undo: false }); } catch { blocks.open(tools.STARTER, { undo: false }); }
+}
+
+async function use(which) {
+  $("#editor").hidden = which === "blocks";
+  $("#blocks").hidden = $("#convert").hidden = which !== "blocks";
+  $("#with-blocks").setAttribute("aria-pressed", which === "blocks");
+  $("#with-python").setAttribute("aria-pressed", which !== "blocks");
+  try {
+    if (which === "blocks") await blockEditor();
+  } catch {
+    $("#with-python").disabled = false;
+    return;
+  }
+  mode = which;
+  saved("rally.mode", mode);
+  $("#file").textContent = names[mode];
+}
+$("#with-blocks").onclick = () => use("blocks");
+$("#with-python").onclick = () => use("python");
+
+/** Opens code in Python, or in blocks if that's what it was made of. */
+async function open(text, name) {
+  if (text.includes("\n# blocks: ")) {
+    await use("blocks");
+    const made = mode === "blocks" && tools.blocksIn(text);
+    if (made) {
+      blocks.open(made);
+      return named("blocks", name);
+    }
+  }
+  await use("python");
   code.text = text;
   code.mark();
-  $("#file").textContent = name;
+  named("python", name);
 }
+
 const example = async () => (await fetch("/bots/example.py")).text();
 $("#example").onclick = async () => {
-  open(await example(), "bot.py");
-  $("#saved").textContent = "This is the example. Undo brings your code back.";
+  if (mode === "blocks") {
+    blocks.open(tools.STARTER);
+    named("blocks", "Your blocks");
+  } else await open(await example(), "bot.py");
+  $("#saved").textContent = "This is the example. Undo brings back what you had.";
+};
+$("#convert").onclick = async () => {
+  await open(blocks.plainPython, "bot.py");
+  $("#saved").textContent = "Your blocks as Python. They're still under Blocks too, but changes here don't reach them.";
 };
 
 /** Python's error without the lines of ours that called `think`. */
@@ -71,6 +148,7 @@ function broke(error) {
   const python = error.split("\nIt printed:")[0].trim();
   const line = Number([...python.matchAll(/File "<python-input-\d+>", line (\d+)/g)].at(-1)?.[1]);
   const what = python.split("\n").at(-1);
+  if (mode === "blocks") return what; // the lines aren't on show
   code.mark(line, what);
   return line ? `Line ${line}: ${what}` : what;
 }
@@ -118,7 +196,7 @@ function test(matches) {
   const button = matches === 1 ? form.querySelector(".go") : $("#many");
   return during(button, matches === 1 ? "Testing" : "Playing", outcome, async () => {
     const { opponent, name } = rival();
-    const ask = { code: code.text, opponent, matches };
+    const ask = { code: source(), opponent, matches };
     if (form.mode.value) ask.mode = Number(form.mode.value);
     else if (matches === 1) ask.mode = Math.floor(Math.random() * 3);
     if (form.map.value) ask.map = Number(form.map.value);
@@ -170,9 +248,9 @@ function publish(goLive) {
   return during(goLive ? f.querySelector(".go") : $("#save"), goLive ? "Publishing" : "Saving", $("#saved"), async () => {
     $("#saved").textContent = "Trying it on a first turn of each mode.";
     code.mark();
-    const r = await call("PUT", "/api/bot", { code: code.text, note: f.note.value, play: goLive || !bot });
+    const r = await call("PUT", "/api/bot", { code: source(), note: f.note.value, play: goLive || !bot });
     f.note.value = "";
-    $("#file").textContent = `Version ${r.saved}`;
+    named(mode, `Version ${r.saved}`);
     $("#saved").textContent = r.version !== r.saved ? `Saved as version ${r.saved}. Version ${r.version} still plays.`
       : r.ranked ? `Published as version ${r.saved}. It plays from the next ranked match.`
         : `Published as version ${r.saved}. Press Enter ranked play to put it on the ladder.`;
@@ -212,8 +290,8 @@ function versions() {
     html("td", "", record(v), tr);
     const does = html("td", "", "", tr);
     html("button", "", "Open", does).onclick = (e) => during(e.target, "Opening", $("#saved"), async () => {
-      open((await call("GET", `/api/bot/versions/${v.version}`)).code, `Version ${v.version}`);
-      $("#saved").textContent = `This is version ${v.version}. Undo brings your code back.`;
+      await open((await call("GET", `/api/bot/versions/${v.version}`)).code, `Version ${v.version}`);
+      $("#saved").textContent = `This is version ${v.version}. Undo brings back what you had.`;
       $(".bench").scrollIntoView({ behavior: calm ? "auto" : "smooth" });
     });
     if (!live) html("button", "", "Publish", does).onclick = (e) => during(e.target, "Publishing", $("#saved"), async () => {
@@ -327,4 +405,8 @@ dialog.querySelector("form").onsubmit = async (e) => {
 
 const draft = saved("rally.draft");
 await refresh().catch(() => {});
-open(draft || bot?.code || (await example()), draft || !bot ? "bot.py" : `Version ${bot.version}`);
+const blocky = location.hash === "#blocks" || saved("rally.mode") === "blocks";
+if (draft || !bot || blocky) {
+  code.text = draft || (await example());
+  await use(blocky ? "blocks" : "python");
+} else await open(bot.code, `Version ${bot.version}`);

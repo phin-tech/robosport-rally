@@ -26,14 +26,20 @@
 
   <div class="bench">
     <section class="code" aria-label="Code">
-      <div class="file"><b id="file">bot.py</b><button id="example">Start from the example</button></div>
+      <div class="file">
+        <div class="with" role="group" aria-label="Write with"><button id="with-blocks" aria-pressed="false">Blocks</button><button id="with-python" aria-pressed="true">Python</button></div>
+        <b id="file">bot.py</b>
+        <button id="convert" hidden>Turn into Python</button>
+        <button id="example">Start from the example</button>
+      </div>
       <div id="editor"></div>
+      <div id="blocks" hidden></div>
       <form id="publish">
         <input name="note" maxlength="200" placeholder="What changed? (optional)" aria-label="What changed in this version">
         <button class="go">Publish</button>
         <button type="button" id="save">Save without publishing</button>
       </form>
-      <p class="says" id="saved" role="status">Your code is kept in this browser as you type. Tab indents. To leave the editor with the keyboard, press Escape, then Tab.</p>
+      <p class="says" id="saved" role="status">Your bot is kept in this browser as you work. In Python, Tab indents. To leave the editor with the keyboard, press Escape, then Tab.</p>
     </section>
 
     <section class="trial" aria-label="Test">

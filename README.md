@@ -57,6 +57,7 @@ On Kubernetes, set `RALLY_SANDBOX_POOL=NAMESPACE/NAME` instead, and each bot get
 after the match. It uses a `SandboxWarmPool` from [Agent Sandbox](https://agent-sandbox.sigs.k8s.io), which can run them
 under gVisor. The server's service account needs to create, get and delete `sandboxclaims` in that namespace.
 
+The editors on `/bots` are built by `scripts/editor/build.sh`, and what it makes is committed.
 The front page and the guide at `/docs` are in `server/site/`, and `/docs/api` is made from [docs/API.md](docs/API.md).
 
 ## Ranked matches
