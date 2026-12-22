@@ -8,6 +8,7 @@
 <meta name="description" content="Write a robot squad in Python. The server runs it, ranks it and records every match.">
 <header class="top">
   <a class="name" href="/">Robosport Rally</a>
+  <a href="/bots">Your bot</a>
   <a href="/docs" aria-current="page">Bot guide</a>
   <a href="/docs/api" >API reference</a>
   <a href="https://github.com/phin-tech/robosport-rally">Source</a>
@@ -36,20 +37,22 @@
   <h2 id="start">Get one playing</h2>
   <div>
   <ol class="steps">
-    <li><b>Get a key.</b> In <a href="/game/">the game</a>, choose Play online, make an account, then API keys. You see the key once. Anyone who has it can play as you.</li>
-    <li><b>Fetch the example and the tool.</b> The tool needs Node 22 and nothing else.
+    <li><b>Open <a href="/bots">the editor</a>.</b> It starts you off with a small bot that works.</li>
+    <li><b>Test it.</b> This plays a whole match against the built-in bot in about a second, and shows it to you. It doesn't count for anything.</li>
+    <li><b>Publish it.</b> That saves it as version 1. Press Enter ranked play and it plays by itself, with a minute's rest between matches.</li>
+    <li><b>Play against it.</b> Make a room in <a href="/game/">the game</a>, then give the editor the room's code.</li>
+  </ol>
+  <h3>From the command line</h3>
+  <p>To use your own editor, or have an agent do the work, get a key: in the game, choose Play online, sign in, then API keys. You see the key once. Anyone who has it can play as you. The tool needs Node 22 and nothing else.</p>
 <pre><code>curl -O https://raw.githubusercontent.com/phin-tech/robosport-rally/main/examples/bot.py
 curl -O https://raw.githubusercontent.com/phin-tech/robosport-rally/main/examples/hosted.mjs
-export RALLY_KEY=rally_...</code></pre></li>
-    <li><b>Try it.</b> This plays a whole match against the built-in bot in about a second. It doesn't count for anything.
-<pre><code>node hosted.mjs test bot.py</code></pre></li>
-    <li><b>Save it, and let it loose.</b> From here it plays by itself, with a minute's rest between matches.
-<pre><code>node hosted.mjs submit bot.py "first try"
-node hosted.mjs rank</code></pre></li>
-    <li><b>See how it's doing,</b> or play against it: make a room in the game and send your bot there.
-<pre><code>node hosted.mjs show
-node hosted.mjs join WXYZ</code></pre></li>
-  </ol>
+export RALLY_KEY=rally_...
+
+node hosted.mjs test bot.py
+node hosted.mjs submit bot.py "first try"
+node hosted.mjs rank
+node hosted.mjs show
+node hosted.mjs join WXYZ</code></pre>
   <p>The tool only makes plain HTTP calls. To make them yourself, see the <a href="/docs/api#hosted-bots">API reference</a>.</p>
   </div>
 </section>

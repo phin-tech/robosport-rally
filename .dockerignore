@@ -2,6 +2,7 @@
 !game
 !server
 !docs/API.md
+!examples/bot.py
 !sandbox
 !scripts/get-monty.sh
 game/.godot

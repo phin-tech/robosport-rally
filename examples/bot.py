@@ -1,6 +1,7 @@
 """A small bot that the server runs for you. docs/API.md explains it, under "Hosted bots".
 
-Submit it with:  RALLY_KEY=rally_... node examples/hosted.mjs submit examples/bot.py
+Change it, test it and publish it at https://rally.phin.tech/bots, or from the command line:
+RALLY_KEY=rally_... node examples/hosted.mjs submit examples/bot.py
 """
 
 DIRS = [(0, -1), (1, 0), (0, 1), (-1, 0)]  # north, east, south, west

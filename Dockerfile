@@ -33,6 +33,7 @@ RUN mkdir -p /src/build/web \
 FROM rust:1.98-slim-trixie AS server
 WORKDIR /src/server
 COPY docs /src/docs
+COPY examples /src/examples
 COPY game/assets/fonts /src/game/assets/fonts
 COPY server .
 RUN cargo build --release --locked

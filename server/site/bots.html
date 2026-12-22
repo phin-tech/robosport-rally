@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your bot: Robosport Rally</title>
+<meta name="description" content="Write a robot squad in Python, test it and publish it, all in your browser.">
+<link rel="icon" href="/game/index.icon.png">
+<link rel="stylesheet" href="/docs/site.css">
+<link rel="stylesheet" href="/bots/bots.css">
+<body class="workshop">
+<header class="top">
+  <a class="name" href="/">Robosport Rally</a>
+  <a href="/bots" aria-current="page">Your bot</a>
+  <a href="/docs">Bot guide</a>
+  <a href="/docs/api">API reference</a>
+  <a href="/game/">Play</a>
+</header>
+<main>
+  <div class="bar">
+    <h1 id="title">Your bot</h1>
+    <p id="standing">Write it, test it, publish it. The server plays it for you.</p>
+    <button id="rank" class="go" hidden></button>
+    <button id="account">Sign in</button>
+  </div>
+  <p class="trouble" id="trouble" hidden></p>
+
+  <div class="bench">
+    <section class="code" aria-label="Code">
+      <div class="file"><b id="file">bot.py</b><button id="example">Start from the example</button></div>
+      <div id="editor"></div>
+      <form id="publish">
+        <input name="note" maxlength="200" placeholder="What changed? (optional)" aria-label="What changed in this version">
+        <button class="go">Publish</button>
+        <button type="button" id="save">Save without publishing</button>
+      </form>
+      <p class="says" id="saved" role="status">Your code is kept in this browser as you type. Tab indents. To leave the editor with the keyboard, press Escape, then Tab.</p>
+    </section>
+
+    <section class="trial" aria-label="Test">
+      <form id="test">
+        <label>Against <select name="against"></select></label>
+        <label>Mode <select name="mode"><option value="">Any</option><option value="0">Rally</option><option value="1">Salvage</option><option value="2">Survival</option></select></label>
+        <label>Board <select name="map"><option value="">Any</option><option value="0">Assembly Line</option><option value="1">Crossfire</option><option value="2">The Carousel</option></select></label>
+        <div><button class="go" title="Ctrl or Cmd with Enter">Test</button><button type="button" id="many">Play 18 matches</button></div>
+      </form>
+      <div class="says" id="outcome" role="status">Test plays one match and shows it here. It doesn't count for anything.</div>
+      <pre id="output" hidden tabindex="0"></pre>
+      <div class="viewer" id="viewer" hidden>
+        <svg viewBox="0 0 600 440" role="img" aria-label="The board during the match"></svg>
+        <div class="panel">
+          <div class="squads" role="group" aria-label="Whose program to show"></div>
+          <p class="caption"></p>
+          <div class="tape"></div>
+          <div class="controls">
+            <button data-do="back">Back</button>
+            <button data-do="play" class="go">Play turn</button>
+            <button data-do="all">Play all</button>
+            <output></output>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="record" id="record" hidden>
+    <section>
+      <h2>Versions</h2>
+      <p id="none">Nothing published yet. Each version you publish is kept here, with its own ranked record.</p>
+      <div class="scroll"><table id="versions"></table></div>
+    </section>
+    <section>
+      <h2>Ranked matches</h2>
+      <ol id="matches"></ol>
+      <h2>Play against it</h2>
+      <form id="join">
+        <p>Make a room in <a href="/game/" target="_blank">the game</a>, then send your published bot there.</p>
+        <input name="code" required maxlength="8" autocomplete="off" placeholder="Room code" aria-label="Room code">
+        <button>Send it</button>
+        <p class="says" role="status"></p>
+      </form>
+    </section>
+  </div>
+</main>
+
+<dialog id="login" aria-labelledby="login-title">
+  <form>
+    <h2 id="login-title">Sign in to run your bot</h2>
+    <p>It's the same account as in the game. Your bot plays under its name.</p>
+    <label>Name <input name="name" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+    <p class="wrong" role="alert"></p>
+    <div><button class="go" value="/api/sessions">Sign in</button><button value="/api/accounts">Make a new account</button><button type="button" id="later">Not now</button></div>
+  </form>
+</dialog>
+<script src="/bots/bots.js" type="module"></script>
+</body>
+</html>

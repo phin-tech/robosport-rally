@@ -180,7 +180,7 @@ const [, replay] = await call("GET", `/api/matches/${latest.id}`);
 assert.deepEqual(replay.players, latest.players);
 assert.ok(replay.turns.length > 2 && replay.turns[0].events.length > 5 && replay.board.length === 11);
 assert.equal(replay.start.robots.length, 6);
-for (const page of ["/", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
+for (const page of ["/", "/bots", "/bots/bots.js", "/bots/bots.css", "/bots/editor.js", "/bots/example.py", "/docs/board.js", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
   assert.equal((await fetch(server + page)).status, 200, page);
 }
 let broken; // noted just after the result is
