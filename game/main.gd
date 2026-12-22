@@ -1,7 +1,7 @@
 extends Node
 ## Moves between the menu, setup, the online lobby, the AI Lab and matches.
 
-const API_DOCS := "https://github.com/phin-tech/robosport-rally/blob/main/docs/API.md"
+const API_DOCS := "https://rally.phin.tech/docs"
 
 var view := BoardView.new()
 var layer := CanvasLayer.new()

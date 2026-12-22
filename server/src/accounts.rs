@@ -10,6 +10,7 @@ use argon2::{
 };
 use rand::RngCore;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -21,6 +22,8 @@ use std::{
 const SESSION_DAYS: i64 = 180;
 const KEY_PREFIX: &str = "rally_";
 const MAX_KEYS: i64 = 10;
+/// How many ranked matches can be watched again. Each takes about 100 KB.
+const REPLAYS: i64 = 500;
 const RESERVED: &[&str] = &["player", "guest", "admin", "server", "bot", "unnamed"];
 
 /// What went wrong, in words for the player.
@@ -71,7 +74,7 @@ pub struct Accounts {
     db: Mutex<Connection>,
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
@@ -90,6 +93,7 @@ pub struct RankedMatch {
     pub mode: u8,
     /// Which of the two won, or none for a draw.
     pub winner: Option<usize>,
+    pub replay: Value,
 }
 
 /// Rating and games played.
@@ -166,12 +170,36 @@ impl Accounts {
                  first INTEGER NOT NULL,
                  second INTEGER NOT NULL,
                  winner INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS replays (match INTEGER PRIMARY KEY, replay TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS hosted_bots (
+                 account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                 -- The one that plays.
+                 version INTEGER NOT NULL,
+                 ranked INTEGER NOT NULL DEFAULT 0,
+                 problem TEXT
+             );
+             CREATE TABLE IF NOT EXISTS bot_versions (
+                 account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 version INTEGER NOT NULL,
+                 code TEXT NOT NULL,
+                 note TEXT NOT NULL,
+                 created INTEGER NOT NULL,
+                 wins INTEGER NOT NULL DEFAULT 0,
+                 losses INTEGER NOT NULL DEFAULT 0,
+                 draws INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (account, version)
              );",
         )?;
         Ok(Accounts { db: Mutex::new(db) })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    #[cfg(test)]
+    pub fn in_memory() -> Self {
+        Self::prepare(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    pub fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -280,8 +308,9 @@ impl Accounts {
         rating(&self.db(), account, program).map_or(ladder::START, |r| r.0)
     }
 
-    /// Takes in the result of a ranked match. Returns each player's rating before and after.
-    pub fn record(&self, m: &RankedMatch) -> rusqlite::Result<[(i64, i64); 2]> {
+    /// Takes in the result of a ranked match. Returns its number, and each player's rating before and
+    /// after.
+    pub fn record(&self, m: &RankedMatch) -> rusqlite::Result<(i64, [(i64, i64); 2])> {
         let mut db = self.db();
         let db = db.transaction()?;
         let old = [rating(&db, m.players[0], m.program)?, rating(&db, m.players[1], m.program)?];
@@ -300,8 +329,39 @@ impl Accounts {
             "INSERT INTO ranked_matches (ended, program, map, mode, first, second, winner) VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![now(), m.program, m.map, m.mode, m.players[0], m.players[1], m.winner.map(|w| m.players[w])],
         )?;
+        let id = db.last_insert_rowid();
+        db.execute("INSERT INTO replays (match, replay) VALUES (?, ?)", params![id, m.replay.to_string()])?;
+        db.execute("DELETE FROM replays WHERE match <= ?", [id - REPLAYS])?;
         db.commit()?;
-        Ok(out)
+        Ok((id, out))
+    }
+
+    /// The latest ranked matches, newest first: everybody's, or one player's.
+    pub fn matches(&self, program: bool, player: Option<&str>) -> Result<Vec<Value>, Refused> {
+        let db = self.db();
+        let mut q = db.prepare(
+            "SELECT m.id, ended, map, mode, a.name, b.name, winner = first, winner = second
+             FROM ranked_matches m JOIN accounts a ON a.id = first JOIN accounts b ON b.id = second
+             WHERE program = ?1 AND (?2 IS NULL OR a.name = ?2 OR b.name = ?2) ORDER BY m.id DESC LIMIT 20",
+        )?;
+        let rows = q.query_map(params![program, player], |r| {
+            let (first, second): (Option<bool>, Option<bool>) = (r.get(6)?, r.get(7)?);
+            let winner = if first == Some(true) {
+                0
+            } else if second == Some(true) {
+                1
+            } else {
+                -1
+            };
+            Ok(json!({"id": r.get::<_, i64>(0)?, "ended": r.get::<_, i64>(1)?, "map": r.get::<_, i64>(2)?,
+                "mode": r.get::<_, i64>(3)?, "players": [r.get::<_, String>(4)?, r.get::<_, String>(5)?],
+                "winner": winner}))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn replay(&self, id: i64) -> Option<String> {
+        self.db().query_row("SELECT replay FROM replays WHERE match = ?", [id], |r| r.get(0)).ok()
     }
 
     /// The best 100, best first.
@@ -373,7 +433,7 @@ mod tests {
     use super::*;
 
     fn fresh() -> Accounts {
-        Accounts::prepare(Connection::open_in_memory().unwrap()).unwrap()
+        Accounts::in_memory()
     }
 
     #[test]
@@ -466,9 +526,13 @@ mod tests {
         let a = fresh();
         let id = |name: &str| a.who(&a.sign_up(name, "correct horse").unwrap().1).unwrap().account;
         let players = [id("Ann"), id("Bob")];
-        let m = |winner, program| RankedMatch { program, players, map: 0, mode: 0, winner };
-        assert_eq!(a.record(&m(Some(1), true)).unwrap(), [(1200, 1180), (1200, 1220)]);
+        let m =
+            |winner, program| RankedMatch { program, players, map: 0, mode: 0, winner, replay: json!({"turns": []}) };
+        assert_eq!(a.record(&m(Some(1), true)).unwrap(), (1, [(1200, 1180), (1200, 1220)]));
         a.record(&m(None, true)).unwrap();
+        let list = a.matches(true, Some("bob")).unwrap();
+        assert_eq!((list.len(), &list[0]["winner"], &list[1]["winner"]), (2, &json!(-1), &json!(1)));
+        assert!(a.matches(true, Some("Cat")).unwrap().is_empty() && a.replay(1).is_some() && a.replay(3).is_none());
         let top = &a.ladder(true).unwrap();
         assert_eq!((&*top[0].name, top[0].wins, top[0].draws, top[1].losses), ("Bob", 1, 1, 1));
         assert!(top[0].rating < 1220 && a.rating(players[1], true) == top[0].rating);

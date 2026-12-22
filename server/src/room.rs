@@ -138,6 +138,7 @@ struct Ranked {
     /// Accounts, by seat.
     players: [i64; 2],
     result: Option<RankedMatch>,
+    turns: Vec<Value>,
 }
 
 fn seed() -> u32 {
@@ -162,8 +163,14 @@ fn tidy_doctrine(d: Value) -> Value {
 }
 
 /// A hand as it's sent out, with each card's name to save looking it up.
-fn hand_json(hand: &[Card]) -> Value {
+pub fn hand_json(hand: &[Card]) -> Value {
     hand.iter().map(|c| json!({"type": c.kind, "pri": c.pri, "name": sim::CARDS[c.kind].name})).collect()
+}
+
+/// Everything about a turn that has been played.
+pub fn reveal_json(turn: u32, orders: &[Orders], hands: &[Vec<Card>], events: &[Value], sim: &Sim) -> Value {
+    let hands: Vec<Value> = hands.iter().map(|h| hand_json(h)).collect();
+    json!({"turn": turn, "orders": orders, "hands": hands, "events": events, "state": sim.state()})
 }
 
 /// Who is taking the seat, as far as the server knows.
@@ -191,7 +198,7 @@ impl Room {
 
     /// A match the server set up, for two players who are about to join it.
     pub fn ranked(code: String, program: bool, players: [i64; 2]) -> Self {
-        let ranked = Some(Ranked { program, players, result: None });
+        let ranked = Some(Ranked { program, players, result: None, turns: vec![] });
         Room { ranked, ..Room::new(code, ladder::settings(program)) }
     }
 
@@ -200,14 +207,14 @@ impl Room {
         self.ranked.as_mut()?.result.take()
     }
 
-    pub fn tell_ratings(&self, program: bool, ratings: [(i64, i64); 2]) {
+    pub fn tell_ratings(&self, program: bool, id: i64, ratings: [(i64, i64); 2]) {
         let list: Vec<Value> = self
             .seats
             .iter()
             .zip(ratings)
             .map(|(s, (before, after))| json!({"name": s.name, "before": before, "after": after}))
             .collect();
-        self.send_all(&json!({"t": "rated", "ladder": ladder::name(program), "ratings": list}));
+        self.send_all(&json!({"t": "rated", "ladder": ladder::name(program), "match": id, "ratings": list}));
     }
 
     // --- Sending ---
@@ -477,7 +484,8 @@ impl Room {
         self.tell_room();
     }
 
-    /// Null takes the orders back, as long as the turn hasn't been played.
+    /// Null takes the orders back, as long as the turn hasn't been played, and "doctrine" leaves the turn
+    /// to the player's doctrine.
     pub fn orders(&mut self, conn: u64, turn: u32, orders: &Value) -> Result<(), &'static str> {
         let Some(seat) = self.seat_of(conn) else { return Ok(()) };
         let since = match self.phase {
@@ -487,7 +495,14 @@ impl Room {
         if self.seats[seat].human().unwrap().late(self.config.clock, since) {
             return Err("You're out of time.");
         }
-        let kept = (!orders.is_null()).then(|| sim::read_orders(orders, &self.hands[seat]));
+        let hand = &self.hands[seat];
+        let kept = match (orders, &self.sim) {
+            (Value::Null, _) => None,
+            (Value::String(s), Some(sim)) if s == "doctrine" => {
+                Some(planner::plan(sim, seat, hand, &self.seats[seat].doctrine, seed().into()))
+            }
+            _ => Some(sim::read_orders(orders, hand)),
+        };
         self.send(seat, &json!({"t": "accepted", "turn": turn, "orders": kept}));
         let h = self.seats[seat].human_mut().unwrap();
         h.orders = kept;
@@ -548,9 +563,11 @@ impl Room {
             })
             .collect();
         let events = sim.resolve(&orders, &self.hands);
-        let hands: Vec<Value> = self.hands.iter().map(|h| hand_json(h)).collect();
-        let msg = json!({"t": "reveal", "turn": self.turn, "orders": orders, "hands": hands, "events": events,
-            "state": sim.state()});
+        let mut msg = reveal_json(self.turn, &orders, &self.hands, &events, sim);
+        if let Some(r) = &mut self.ranked {
+            r.turns.push(msg.clone());
+        }
+        msg["t"] = "reveal".into();
         self.phase = Phase::Playback { since: Instant::now() };
         self.send_all(&msg);
         self.advance();
@@ -571,7 +588,12 @@ impl Room {
         self.send_all(&json!({"t": "finished", "winner": seat, "score": sim.score, "forfeit": forfeit}));
         if let Some(r) = &mut self.ranked {
             let Config { map, mode, .. } = self.config;
-            r.result = Some(RankedMatch { program: r.program, players: r.players, map, mode, winner });
+            let names: Vec<&str> = self.seats.iter().map(|s| s.name.as_str()).collect();
+            let c = &self.config;
+            let start = Sim::new(c.map.into(), c.mode, self.seats.len(), c.turns.into()).state();
+            let replay = json!({"start": start, "players": names, "config": self.config, "board": sim.board(), "winner": seat,
+                "forfeit": forfeit, "turns": std::mem::take(&mut r.turns)});
+            r.result = Some(RankedMatch { program: r.program, players: r.players, map, mode, winner, replay });
         }
         self.tell_room();
     }
@@ -675,6 +697,16 @@ mod tests {
 
     fn rewind(r: &mut Room, secs: u64) {
         r.phase = Phase::Programming { since: Instant::now() - Duration::from_secs(secs) };
+    }
+
+    #[test]
+    fn a_turn_can_be_left_to_the_doctrine() {
+        let (mut r, mut a, _b) = two();
+        r.start(1).unwrap();
+        r.orders(1, 1, &json!("doctrine")).unwrap();
+        let seen = read(&mut a);
+        let orders = &last(&seen, "accepted").unwrap()["orders"];
+        assert!(orders.as_array().unwrap().iter().flat_map(|o| o.as_array().unwrap()).any(|o| !o.is_null()));
     }
 
     #[test]

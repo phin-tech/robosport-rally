@@ -5,29 +5,35 @@
 //!
 //! RALLY_ADDR     where to listen, 0.0.0.0:8788 by default
 //! RALLY_DATA_DIR where the accounts database lives, ./data by default
+//! RALLY_SANDBOX  address of the sandbox that runs hosted bots (optional)
+//! RALLY_SANDBOX_POOL  or NAMESPACE/NAME of a pool of them, on Kubernetes (optional)
 //! RALLY_WEB_DIR  folder with the exported web build (optional)
 
 mod accounts;
+mod hosted;
 mod ladder;
+mod places;
 mod planner;
 mod room;
 mod sim;
+mod site;
 
 use accounts::{Accounts, Identity, Limiter, Refused};
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, Path, State,
+        DefaultBodyLimit, Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{AUTHORIZATION, CACHE_CONTROL},
+        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
     },
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use futures_util::{SinkExt, StreamExt};
+use hosted::Hosted;
 use ladder::{Queue, Waiting};
 use room::{Config, Room, Standing, random_code};
 use serde::Deserialize;
@@ -68,6 +74,7 @@ struct Hall {
     queue: Mutex<Queue>,
     next_conn: AtomicU64,
     connections: AtomicUsize,
+    hosted: Hosted,
 }
 
 impl Hall {
@@ -83,7 +90,12 @@ impl Hall {
             queue: Mutex::default(),
             next_conn: AtomicU64::default(),
             connections: AtomicUsize::default(),
+            hosted: Hosted::from_env(),
         }
+    }
+
+    fn new_conn(&self) -> u64 {
+        self.next_conn.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn rooms(&self) -> MutexGuard<'_, HashMap<String, Room>> {
@@ -157,6 +169,7 @@ async fn main() {
     }
     let hall = Arc::new(Hall::new(accounts));
     tokio::spawn(housekeeping(hall.clone()));
+    tokio::spawn(hosted::keep_playing(hall.clone()));
     let mut app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/ws", get(upgrade))
@@ -166,7 +179,11 @@ async fn main() {
         .route("/api/keys", get(list_keys).post(new_key))
         .route("/api/keys/{id}", delete(delete_key))
         .route("/api/ladder", get(show_ladder))
+        .route("/api/matches", get(list_matches))
+        .route("/api/matches/{id}", get(show_match))
         .route("/api/rules", get(rules))
+        .merge(hosted::routes())
+        .merge(site::routes())
         .layer(DefaultBodyLimit::max(4096));
     if let Ok(dir) = std::env::var("RALLY_WEB_DIR") {
         app = app.fallback_service(ServeDir::new(dir).precompressed_gzip());
@@ -324,6 +341,24 @@ async fn show_ladder(State(hall): State<Arc<Hall>>) -> Reply {
     Ok(Json(json!({"people": hall.accounts.ladder(false)?, "bots": hall.accounts.ladder(true)?})))
 }
 
+#[derive(Deserialize)]
+struct Which {
+    #[serde(default)]
+    ladder: String,
+    name: Option<String>,
+}
+
+async fn list_matches(State(hall): State<Arc<Hall>>, Query(w): Query<Which>) -> Reply {
+    Ok(Json(json!({"matches": hall.accounts.matches(w.ladder != "people", w.name.as_deref())?})))
+}
+
+async fn show_match(State(hall): State<Arc<Hall>>, Path(id): Path<i64>) -> Response {
+    match hall.accounts.replay(id) {
+        Some(replay) => ([(CONTENT_TYPE, "application/json")], replay).into_response(),
+        None => no(StatusCode::NOT_FOUND, "There's no recording of that match.").into_response(),
+    }
+}
+
 /// The numbers behind the rules, so a bot needn't copy them.
 async fn rules() -> Json<Value> {
     Json(sim::rules())
@@ -340,7 +375,7 @@ async fn housekeeping(hall: Arc<Hall>) {
             room.advance();
             if let Some(result) = room.take_result() {
                 match hall.accounts.record(&result) {
-                    Ok(ratings) => room.tell_ratings(result.program, ratings),
+                    Ok((id, ratings)) => room.tell_ratings(result.program, id, ratings),
                     Err(e) => eprintln!("room {}: the result wasn't saved: {e}", room.code),
                 }
             }
@@ -392,7 +427,7 @@ async fn upgrade(ws: WebSocketUpgrade, State(hall): State<Arc<Hall>>) -> Respons
 }
 
 async fn client(socket: WebSocket, hall: &Hall) {
-    let conn = hall.next_conn.fetch_add(1, Ordering::Relaxed) + 1;
+    let conn = hall.new_conn();
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<String>(128);
     let mut code: Option<String> = None;
@@ -433,6 +468,11 @@ async fn client(socket: WebSocket, hall: &Hall) {
             }
         }
     }
+    gone(hall, conn, code);
+}
+
+/// A connection has ended.
+fn gone(hall: &Hall, conn: u64, code: Option<String>) {
     let mut rooms = hall.rooms();
     let mut queue = hall.queue();
     queue.remove(conn);

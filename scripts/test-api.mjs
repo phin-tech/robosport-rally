@@ -2,6 +2,7 @@
 //   node scripts/test-api.mjs http://127.0.0.1:8799
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const server = process.argv[2];
 const call = async (method, path, token, body) => {
@@ -86,6 +87,109 @@ assert.equal(turn.hand.length, 10);
 await got("finished");
 assert.equal(seen.filter((m) => m.t === "turn").at(-1).bank_ms < 9000, true);
 ws.close();
+
+// Hosted: the server runs the bot.
+const python = readFileSync("examples/bot.py", "utf8");
+const bot1 = (method, body, path = "/api/bot") => call(method, path, made.key, body);
+assert.equal((await bot1("GET"))[0], 404);
+assert.equal((await call("PUT", "/api/bot", null, { code: python }))[0], 401);
+let [status, r] = await bot1("PUT", { code: "def think(game):\n    print('here')\n    return game['oops']\n" });
+assert.equal(status, 400);
+assert.match(r.error, /line 3[\s\S]*KeyError[\s\S]*here/, r.error);
+assert.equal((await bot1("PUT", { ranked: true }))[0], 404, "nothing was saved");
+assert.equal((await bot1("PUT", { code: "#" + "x".repeat(70000) }))[0], 400);
+assert.deepEqual(await bot1("PUT", { code: python }), [200, { saved: 1, version: 1, ranked: false }]);
+const tests = await Promise.all([0, 1, 2].map((mode) => bot1("POST", { mode, map: mode }, "/api/bot/test")));
+for (const [s, t] of tests) {
+  assert.equal(s, 200);
+  assert.deepEqual(t.problems, []);
+  assert.match(t.result, /won|lost|draw/);
+}
+console.log(`hosted tests: ${tests.map(([, t]) => `${t.result} ${t.score.join("-")} in ${t.slowest_ms} ms`).join(", ")}`);
+const bad = "def think(game):\n    return [] if game['turn'] == 1 else 1 / 0\n"; // gets past the check, then breaks
+[status, r] = await bot1("POST", { code: bad }, "/api/bot/test");
+assert.deepEqual([r.result, r.problems.map((p) => p.turn)], ["stopped", [2, 3, 4]]);
+
+// Versions, side by side.
+const idle = "def think(game):\n    print('secret plan')\n    return []\n";
+assert.deepEqual((await bot1("PUT", { code: idle, note: "does nothing", play: false }))[1], { saved: 2, version: 1, ranked: false });
+[status, r] = await bot1("POST", { version: 1, opponent: { version: 2 }, matches: 18 }, "/api/bot/test");
+assert.equal(status, 200, r.error);
+assert.equal(r.matches.length, 18);
+assert.equal(new Set(r.matches.map((m) => `${m.map}${m.mode}${m.you}`)).size, 18, "every board and mode, from both sides");
+assert.ok(r.wins > r.losses, "playing beats doing nothing");
+console.log(`versions: ${r.wins} won, ${r.losses} lost, ${r.draws} drawn against doing nothing`);
+[, r] = await bot1("POST", { version: 1, opponent: { version: 1 }, matches: 2, mode: 0, map: 0 }, "/api/bot/test");
+assert.deepEqual([r.wins, r.losses], [r.losses, r.wins], "against itself, the same cards from both sides even out");
+assert.equal((await bot1("POST", { version: 9 }, "/api/bot/test"))[0], 404);
+assert.deepEqual((await bot1("PUT", { version: 2 }))[1], { saved: null, version: 2, ranked: false });
+assert.equal((await bot1("GET", undefined, "/api/bot/versions/2"))[1].code, idle);
+assert.equal((await call("GET", "/api/bot/versions/2", key2.key))[0], 404, "versions are private");
+const spar = () => call("POST", "/api/bot/test", key2.key, { code: python, opponent: { player: name } });
+assert.equal((await spar())[0], 404, "not in ranked play");
+await bot1("PUT", { ranked: true });
+[status, r] = await spar();
+assert.equal(status, 200, r.error);
+assert.ok(!JSON.stringify(r).includes("secret plan"), "what a rival prints stays private");
+await bot1("PUT", { version: 1, ranked: false });
+
+// It comes to a room, plays, and leaves when the person does.
+{
+  const seen = [];
+  const ws = new WebSocket(server.replace("http", "ws") + "/ws");
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    seen.push(m);
+    if (m.t === "turn") ws.send(JSON.stringify({ t: "orders", turn: m.turn, orders: [] }));
+    if (m.t === "reveal") ws.send(JSON.stringify({ t: "done", turn: m.turn }));
+  };
+  await until(() => seen.find((m) => m.t === "hello"));
+  ws.send(JSON.stringify({ t: "create", name: "Visitor", config: { map: 0, mode: 0, turns: 4 } }));
+  const { code } = await until(() => seen.find((m) => m.t === "joined"));
+  assert.equal((await bot1("POST", { code: "ZZZZ" }, "/api/bot/join"))[0], 409);
+  assert.equal((await bot1("POST", { code }, "/api/bot/join"))[0], 200);
+  await until(() => seen.find((m) => m.t === "room" && m.seats[1].name === name && m.seats[1].program));
+  ws.send(JSON.stringify({ t: "start" }));
+  await until(() => seen.find((m) => m.t === "finished"));
+  const moves = seen.filter((m) => m.t === "reveal").flatMap((m) => m.orders[1].flat()).filter((o) => o?.c !== undefined);
+  assert.ok(moves.length > 5, "it played its cards");
+  ws.close();
+}
+
+// Two of them play ranked matches by themselves. The one that breaks is taken out.
+assert.equal((await call("PUT", "/api/bot", key2.key, { code: bad }))[0], 200);
+const before = (await call("GET", `/api/matches?name=${name}`))[1].matches.length;
+await bot1("PUT", { ranked: true });
+await call("PUT", "/api/bot", key2.key, { ranked: true });
+let latest;
+for (let i = 0; i < 400 && !latest; i++) {
+  const { matches } = (await call("GET", `/api/matches?name=${name.toLowerCase()}`))[1];
+  if (matches.length > before) latest = matches[0];
+  await new Promise((r) => setTimeout(r, 100));
+}
+assert.ok(latest, "they found each other");
+await bot1("PUT", { ranked: false });
+const [, replay] = await call("GET", `/api/matches/${latest.id}`);
+assert.deepEqual(replay.players, latest.players);
+assert.ok(replay.turns.length > 2 && replay.turns[0].events.length > 5 && replay.board.length === 11);
+assert.equal(replay.start.robots.length, 6);
+for (const page of ["/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
+  assert.equal((await fetch(server + page)).status, 200, page);
+}
+let broken; // noted just after the result is
+for (let i = 0; i < 30 && broken?.ranked !== false; i++) {
+  [, broken] = await call("GET", "/api/bot", key2.key);
+  await new Promise((r) => setTimeout(r, 100));
+}
+assert.equal(broken.ranked, false);
+assert.match(broken.problem, /Taken out of ranked play[\s\S]*ZeroDivisionError/);
+const [, mineNow] = await bot1("GET");
+assert.equal(mineNow.problem, null);
+const [v2, v1] = mineNow.versions;
+assert.deepEqual([v2.note, v1.version], ["does nothing", 1]);
+assert.ok(v1.wins + v1.losses + v1.draws >= 1, "ranked results go on the version's record");
+assert.equal((await bot1("DELETE"))[0], 200);
+console.log(`hosted ranked: ${latest.players.join(" v ")}, ${replay.turns.length} turns, winner ${latest.winner}`);
 
 assert.equal((await call("DELETE", `/api/keys/${made.id}`, token))[0], 200);
 assert.equal((await call("GET", "/api/me", made.key))[0], 401, "a deleted key stops working");

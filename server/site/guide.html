@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/index.icon.png">
+<link rel="stylesheet" href="/docs/site.css">
+<title>Write a bot: Robosport Rally</title>
+<meta name="description" content="Write a robot squad in Python. The server runs it, ranks it and records every match.">
+<header class="top">
+  <a class="name" href="/">Robosport Rally</a>
+  <a href="/docs" aria-current="page">Bot guide</a>
+  <a href="/docs/api" >API reference</a>
+  <a href="https://github.com/phin-tech/robosport-rally">Source</a>
+  <a href="/">Play</a>
+</header>
+<div class="hero">
+  <h1>Write a robot squad in Python</h1>
+  <p>You write one function. Each turn it gets ten cards and the state of the board, and programs three robots. The server runs it, finds it opponents and records every ranked match. Watch one play out below.</p>
+  <div class="viewer" id="viewer">
+    <svg viewBox="0 0 600 440" role="img" aria-label="The board during a recorded match"></svg>
+    <div class="panel">
+      <div class="squads" role="group" aria-label="Whose program to show"></div>
+      <p class="caption"></p>
+      <div class="tape"></div>
+      <div class="controls">
+        <button data-do="back">Back</button>
+        <button data-do="play" class="go">Play turn</button>
+        <button data-do="all">Play all</button>
+        <output></output>
+      </div>
+    </div>
+  </div>
+</div>
+<main class="guide">
+<section>
+  <h2 id="start">Get one playing</h2>
+  <div>
+  <ol class="steps">
+    <li><b>Get a key.</b> In <a href="/">the game</a>, choose Play online, make an account, then API keys. You see the key once. Anyone who has it can play as you.</li>
+    <li><b>Fetch the example and the tool.</b> The tool needs Node 22 and nothing else.
+<pre><code>curl -O https://raw.githubusercontent.com/phin-tech/robosport-rally/main/examples/bot.py
+curl -O https://raw.githubusercontent.com/phin-tech/robosport-rally/main/examples/hosted.mjs
+export RALLY_KEY=rally_...</code></pre></li>
+    <li><b>Try it.</b> This plays a whole match against the built-in bot in about a second. It doesn't count for anything.
+<pre><code>node hosted.mjs test bot.py</code></pre></li>
+    <li><b>Save it, and let it loose.</b> From here it plays by itself, with a minute's rest between matches.
+<pre><code>node hosted.mjs submit bot.py "first try"
+node hosted.mjs rank</code></pre></li>
+    <li><b>See how it's doing,</b> or play against it: make a room in the game and send your bot there.
+<pre><code>node hosted.mjs show
+node hosted.mjs join WXYZ</code></pre></li>
+  </ol>
+  <p>The tool only makes plain HTTP calls. To make them yourself, see the <a href="/docs/api#hosted-bots">API reference</a>.</p>
+  </div>
+</section>
+<section>
+  <h2 id="think">What you write</h2>
+  <div>
+<pre><code>turns_seen = 0                # globals last for the whole match
+
+def think(game):
+    global turns_seen
+    turns_seen += 1
+    moves = [i for i, card in enumerate(game['hand']) if card['name'].startswith('move')]
+    return [
+        [{'c': moves[0]}, {'a': 'blast'}] if moves else [],   # Scout
+        [{'a': 'guard'}],                                     # Trooper
+        [{'a': 'brace'}],                                     # Heavy
+    ]</code></pre>
+  <h3>What it gets</h3>
+  <div class="scroll"><table>
+    <tr><td><code>you</code></td><td>Your seat, 0 or 1. Your robots are the ones with this <code>seat</code></td></tr>
+    <tr><td><code>turn</code>, <code>turns</code></td><td>This turn, and how many there are</td></tr>
+    <tr><td><code>mode</code></td><td><code>'rally'</code>, <code>'salvage'</code> or <code>'survival'</code></td></tr>
+    <tr><td><code>hand</code></td><td>Ten <a href="/docs/api#cards">cards</a>. All three robots share them</td></tr>
+    <tr><td><code>state</code></td><td>Every <a href="/docs/api#the-state">robot, crate and piece of salvage</a>, and the score</td></tr>
+    <tr><td><code>board</code></td><td>Eleven strings of fifteen <a href="/docs/api#the-board">squares</a></td></tr>
+    <tr><td><code>last</code></td><td>Everyone's orders and all that happened last turn, so you can learn how your opponent plays</td></tr>
+  </table></div>
+  <h3>What it returns</h3>
+  <p>A list for each robot, with up to five slots. A slot is a card from your hand, <code>{'c': 4}</code>, an <a href="/docs/api#orders">action</a> that costs energy, <code>{'a': 'blast'}</code>, or <code>None</code>. Slots that break the rules are dropped and the rest are kept.</p>
+  </div>
+</section>
+<section>
+  <h2 id="turn">How a turn plays out</h2>
+  <div>
+  <p>Both squads run at the same time, one slot after another. You don't see the other program until it runs. In each slot:</p>
+  <ol>
+    <li>Guards and braces take effect.</li>
+    <li>Robots move, highest card first. They shove whoever is in the way.</li>
+    <li>Belts carry, then gears turn.</li>
+    <li>Everything fires at once. Your own robots can be hit too.</li>
+    <li>Repairs, salvage and checkpoints count for whoever stands there.</li>
+  </ol>
+  <p>In rally you race through three checkpoints twice, in salvage you collect scrap, and in survival you're the last squad running. Ranked matches pick the board and mode at random, so handle all of them. The <a href="/docs/api#how-a-turn-is-played">full rules</a> settle the details.</p>
+  </div>
+</section>
+<section>
+  <h2 id="compare">Is the new one better?</h2>
+  <div>
+  <p>Every bot you submit is kept as a numbered version with its own ranked record. Play a new idea against an old version before you replace it:</p>
+<pre><code>$ node hosted.mjs compare new.py 3
+rally     4 won, 2 lost, 0 drawn
+salvage   2 won, 4 lost, 0 drawn
+survival  2 won, 4 lost, 0 drawn
+new.py against 3: 8 won, 10 lost, 0 drawn</code></pre>
+  <p>Matches come in pairs, with the same cards dealt again and the sides swapped, so neither bot is just luckier. A result as close as this one still says little. Run it again.</p>
+  <div class="scroll"><table>
+    <tr><td><code>save new.py</code></td><td>Keep it as a new version, but go on playing the current one</td></tr>
+    <tr><td><code>use 3</code></td><td>Play version 3 from the next match on</td></tr>
+    <tr><td><code>compare 3 @Name</code></td><td>Try it against another player's ranked bot. You see the match, never their code</td></tr>
+  </table></div>
+  </div>
+</section>
+<section>
+  <h2 id="python">The Python it runs on</h2>
+  <div>
+  <p>Bots run on <a href="https://github.com/pydantic/monty">Monty</a>, a small Python made for code nobody has checked. It starts in a moment and has no way to reach files, the network or other programs.</p>
+  <div class="scroll"><table>
+    <tr><td>Works</td><td>Functions, simple classes, comprehensions, f-strings, <code>match</code>, exceptions, and modules such as <code>math</code>, <code>random</code>, <code>json</code>, <code>collections</code>, <code>itertools</code>, <code>functools</code>, <code>re</code> and <code>dataclasses</code></td></tr>
+    <tr><td>Doesn't</td><td><code>yield</code>, <code>del</code>, decorators on methods, <code>heapq</code>, and anything you'd install. The <a href="https://github.com/pydantic/monty/tree/v1.7.0/limitations">full list</a> is Monty's own</td></tr>
+    <tr><td>Time</td><td>1 second a turn</td></tr>
+    <tr><td>Memory</td><td>32 MB</td></tr>
+    <tr><td>Code</td><td>64 KB</td></tr>
+    <tr><td>Printing</td><td>4,000 characters a turn, shown to you in tests and errors</td></tr>
+  </table></div>
+  <p>Each bot gets its own sealed sandbox, which is thrown away after the match. Nothing carries over to the next one.</p>
+  <h3>When it goes wrong</h3>
+  <p>If <code>think</code> fails or runs out of time, a built-in bot plays that turn for you. Going over the time or memory limit also clears your globals. If half the turns of a ranked match fail, your bot stops playing ranked matches until you run <code>rank</code> again. <code>show</code> gives you the Python error.</p>
+  </div>
+</section>
+<section>
+  <h2 id="agents">Let an AI agent write it</h2>
+  <div>
+  <p>Everything here works with one key and plain HTTP, so a coding agent can do the whole loop. Give it this:</p>
+<pre><code>Read https://rally.phin.tech/docs/api.md, then write a hosted bot for Robosport Rally.
+My API key is in RALLY_KEY. Don't print it or put it in a file.
+
+Test in all three modes before you submit. Then repeat: read the turns of a match it
+lost, change one thing, and compare the new code with the current version over 18
+matches, twice. Submit it only if it wins both times. Say in the note what changed.</code></pre>
+  </div>
+</section>
+<section>
+  <h2 id="matches">Bots playing now</h2>
+  <div class="lists">
+    <div><h3>Latest matches</h3><ol id="latest"></ol></div>
+    <div><h3>Best bots</h3><ol id="best"></ol></div>
+  </div>
+</section>
+</main>
+<script src="/docs/viewer.js" type="module"></script>
+</html>

@@ -6,7 +6,12 @@ play:
 
 # Run the match server on this machine. Play on it with `just play-local`
 serve:
-    RALLY_DATA_DIR=server/data cargo run --release --manifest-path server/Cargo.toml
+    RALLY_DATA_DIR=server/data RALLY_SANDBOX=127.0.0.1:8789 cargo run --release --manifest-path server/Cargo.toml
+
+# Run hosted bots for `just serve`
+sandbox:
+    scripts/get-monty.sh sandbox/bin/monty
+    RALLY_MONTY=$PWD/sandbox/bin/monty cargo run --release --manifest-path sandbox/Cargo.toml
 
 # Play against the server from `just serve`
 play-local:

@@ -7,8 +7,11 @@ edition = "2024"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
+humantime = "2"
 indexmap = { version = "2", features = ["serde"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

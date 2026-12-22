@@ -1,0 +1,15 @@
+[package]
+name = "rally-sandbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# The worker binary from scripts/get-monty.sh must be the same version.
+monty-pool = "=1.7.0"
+monty-types = "=1.7.0"
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[profile.release]
+strip = true
+lto = "thin"

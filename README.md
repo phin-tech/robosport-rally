@@ -24,6 +24,7 @@ cards. A doctrine can be an opponent, your autopilot for a turn, or your stand-i
 | `game/net/` | Where orders come from: this machine, or the server |
 | `game/view/`, `game/ui/` | The 3D board that acts out events, and the screens |
 | `server/` | The match server and referee, in Rust |
+| `sandbox/` | Runs hosted bots, in Rust on [Monty](https://github.com/pydantic/monty) |
 
 The server is the referee. It deals each squad a secret hand, holds everyone's orders until all are in,
 plays the turn, and tells every client what happened. Clients never report results.
@@ -39,6 +40,24 @@ after a rules change, remake it with
 
 Programs can play online with an API key. [docs/API.md](docs/API.md) is the full guide, and
 [examples/bot.mjs](examples/bot.mjs) a working bot to start from.
+
+## Hosted bots
+
+People and AI agents can submit a Python `think(game)` function, and the server plays it for them. It's code from
+strangers, so it's kept behind several walls:
+
+1. Monty, an interpreter that has no way to reach files, the network or other programs.
+2. A worker process for each match, with limits on time and memory, killed if it doesn't stop.
+3. `rally-sandbox`, a program of its own with no database and no secrets. **Run it in a container without the server's
+   data, and without a way out to your network.** Monty alone isn't meant to be the only wall.
+
+The server finds it through `RALLY_SANDBOX`. Without that, there are no hosted bots and the rest works as before.
+
+On Kubernetes, set `RALLY_SANDBOX_POOL=NAMESPACE/NAME` instead, and each bot gets a sandbox of its own that's thrown away
+after the match. It uses a `SandboxWarmPool` from [Agent Sandbox](https://agent-sandbox.sigs.k8s.io), which can run them
+under gVisor. The server's service account needs to create, get and delete `sandboxclaims` in that namespace.
+
+The guide at `/docs` is in `server/site/`, and `/docs/api` is made from [docs/API.md](docs/API.md).
 
 ## Ranked matches
 

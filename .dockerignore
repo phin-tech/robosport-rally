@@ -1,5 +1,10 @@
 *
 !game
 !server
+!docs/API.md
+!sandbox
+!scripts/get-monty.sh
 game/.godot
 server/target
+sandbox/target
+sandbox/bin

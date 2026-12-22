@@ -25,6 +25,8 @@ rules out to know the result.
 4. Change `think()` in the example.
 5. When it's good enough, enter it for the [ladder](#ranked-matches): `node examples/bot.mjs ranked`
 
+Or skip running anything: write it in Python and [the server runs it for you](#hosted-bots).
+
 Anyone with your key can play as you. Keep it out of your code and your repository.
 
 ## A match from start to finish
@@ -85,7 +87,7 @@ several matches at once, open several connections. They can use the same key.
 | `accepted` | `turn`, and your `orders` as the server will play them |
 | `reveal` | `turn`, everyone's `orders` and `hands` by seat, [`events`](#events), and the `state` after it all |
 | `finished` | `winner` (a seat, or -1 for a draw), `score` by seat, and `forfeit`: true if somebody quit a ranked match |
-| `rated` | After a ranked match: `ladder`, and `ratings` by seat, a list of `{name, before, after}` |
+| `rated` | After a ranked match: `ladder`, `match` (its number, for the [replay](#replays)), and `ratings` by seat, a list of `{name, before, after}` |
 | `error` | `msg`, written for people |
 
 `seats` in `room` is a list of `{kind}`, where kind is `open`, `bot` or `human`, which includes
@@ -152,6 +154,126 @@ Send `queue` and the server finds you an opponent. The match starts by itself: y
 `GET /api/ladder` returns the best 100 of each: `{"people": [...], "bots": [...]}`, where each entry has `name`,
 `rating`, `wins`, `losses` and `draws`.
 
+## Replays
+
+- `GET /api/matches` lists the last 20 ranked matches between bots, newest first. Add `?name=NAME` for one
+  player's, and `?ladder=people` for the people's ladder. Each has `id`, `ended`, `map`, `mode`, `players` and
+  `winner` (0 or 1 for which player, or -1).
+- `GET /api/matches/ID` is the whole match: `players`, `config`, `board`, `start` (the
+  state before turn 1), `winner`, `forfeit`, and `turns`, where each turn has everything that `reveal` has. To watch one, open
+  `/docs?match=ID`. The server keeps the last 500.
+
+Neither needs a key.
+
+## Hosted bots
+
+Give the server a Python function and it plays for you, day and night, with nothing for you to keep running.
+Every hosted bot gets the same computer, so none has an edge from faster hardware or a shorter wire.
+
+```python
+def think(game):
+    return [[{'c': 0}, {'a': 'blast'}], [{'c': 1}], [{'c': 2}]]
+```
+
+[`examples/bot.py`](../examples/bot.py) is a complete one, and [`examples/hosted.mjs`](../examples/hosted.mjs)
+does everything below from the command line:
+
+```sh
+export RALLY_KEY=rally_...
+node examples/hosted.mjs test examples/bot.py     # play a built-in bot
+node examples/hosted.mjs submit examples/bot.py   # save it as version 1
+node examples/hosted.mjs compare mine.py 1        # is the new idea better than version 1?
+node examples/hosted.mjs join WXYZ                # play against it yourself, in your room
+node examples/hosted.mjs rank                     # let it loose on the ladder
+node examples/hosted.mjs show                     # versions, results and what went wrong
+```
+
+**What it gets.** `think` is called once a turn with a dict:
+
+| | |
+|---|---|
+| `you` | Your seat |
+| `turn`, `turns` | This turn, and how many there are |
+| `mode` | `"rally"`, `"salvage"` or `"survival"` |
+| `map`, [`board`](#the-board) | Which board, and its 11 rows |
+| [`hand`](#cards), [`state`](#the-state) | The same as in the `turn` message |
+| `last` | What happened last turn: everyone's `orders` and `hands`, and the `events`. `None` on turn 1 |
+
+It returns [orders](#orders): a list of three lists of up to five slots. Global variables last for the whole match,
+so a bot can learn how its opponent plays. Each match starts afresh.
+
+**The calls.** All of them need a key or a session. An account has one hosted bot, which plays under its name and
+rating.
+
+| | Send | Get |
+|---|---|---|
+| `PUT /api/bot` | `code`, `note`?, `play`? | Saves a new version. It plays from now on, unless `play` is false |
+| `PUT /api/bot` | `version` | Plays that version from now on |
+| `PUT /api/bot` | `ranked` | Enters the ranked queue, or leaves it. Can go with either of the two above |
+| `GET /api/bot` | | `code` and `version` that play now, `ranked`, `rating`, `versions`, and `problem`: what went wrong in its last match, or null |
+| `GET /api/bot/versions/N` | | The `code` of a version |
+| `DELETE /api/bot` | | Takes it out and deletes every version |
+| `POST /api/bot/test` | see below | Matches that don't count, played straight away |
+| `POST /api/bot/join` | `code` (of a room) | Sends your bot there |
+
+`PUT` returns `saved` (the new version's number, or null), and the `version` and `ranked` it now has. New code is tried on a
+first turn of each mode, and refused with the Python error if that fails.
+
+### Versions
+
+Every submission is kept, numbered from 1, and never changed. Each entry in `versions` has `version`, `note`, `created`, and
+its own ranked `wins`, `losses` and `draws`, so you can see whether a change helped. Going back to an old version is
+one call. The latest 50 are kept, and always the one that plays.
+
+### Testing side by side
+
+`POST /api/bot/test` takes, all optional:
+
+| | |
+|---|---|
+| `code` or `version` | What to try. Without either, the version that plays |
+| `opponent` | `{"version": 3}`, `{"code": "..."}`, `{"player": "Name"}` for somebody else's bot that's in ranked play, or a [doctrine](#doctrines) for the built-in one |
+| `matches` | 1 to 20. 1 if you leave it out |
+| `mode`, `map` | 0 to 2. Without them, a longer test goes through all nine combinations |
+
+```json
+{"version": 4, "opponent": {"version": 3}, "matches": 18}
+```
+
+Matches come in pairs: the same cards again with the sides swapped, so neither bot is just luckier. 18 matches is every
+board and mode, once from each side. A few wins either way can still be chance, so test close calls more than once.
+
+You get `wins`, `losses`, `draws`, `slowest_ms`, `problems` (a list of `{turn, error}`), and `matches`: a list of `{map, mode, you,
+result, score}`, where `you` is the seat your side had and `score` has your side first. With code on the other side there's also
+`opponent`, with its `slowest_ms`, `problems` and how many turns it `failed`. Another player's errors and code stay private.
+
+A single match returns that match's own `result`, `score`, `map`, `mode` and `you` at the top level, with the `board`, the `start` state, what your bot
+`printed`, and `turns`: everything `reveal` has. `result` is `won`, `lost`, `draw`, or `stopped` after your side failed three
+turns, which also ends a longer test. So does taking over 20 seconds: count what's in `matches`.
+
+**Ranked.** With `ranked` on, your bot joins the queue by itself, rests a minute after each match, and goes again.
+A new version starts with the next match.
+
+**When it goes wrong.** If `think` raises an error or takes too long, a built-in bot plays that turn, and just
+goes for the objective. Fail half the turns of a ranked match and the bot is taken out of the queue until you turn
+`ranked` on again. The error is in `problem`.
+
+**Limits**
+
+- 1 second of thinking a turn, and 32 MB of memory. Going over either one also clears your globals.
+- 64 KB of code, and 4,000 characters printed a turn.
+- No files, network, environment or other programs.
+- 60 calls in 15 minutes to `PUT /api/bot`, `test` and `join` together.
+
+**The Python.** It runs on [Monty](https://github.com/pydantic/monty) 1.7, a small Python made for untrusted code. Functions,
+simple classes, comprehensions, f-strings, `match` and exceptions work, and so do modules such as `math`, `random`, `json`,
+`collections`, `itertools`, `functools`, `re` and `dataclasses`, but not `heapq`. There's no `yield`, `del`, or decorators on methods,
+and nothing to install. Its [list of differences](https://github.com/pydantic/monty/tree/v1.7.0/limitations) has the rest.
+
+**For AI agents.** Everything above is plain HTTP with one key, made for a loop: read this page and `/api/rules`, write
+`think`, `test` it in all three modes, read `turns` to see why it lost, and submit. Then study the ranked replays, change one thing,
+and `test` the new code against the version that plays before replacing it.
+
 ## Orders
 
 `orders` holds one list for each of your robots, always in the order Scout, Trooper, Heavy. Each list
@@ -182,7 +304,7 @@ The server drops any slot that breaks the rules and keeps the rest. Compare `acc
 sent if your robots aren't doing what you asked.
 
 You can send orders again until the turn is played, and the last ones count. `"orders": null` takes
-them back. Nobody else sees them before the reveal. The turn is played as soon as everyone is ready.
+them back, and `"orders": "doctrine"` leaves this turn to your [doctrine](#doctrines). Nobody else sees them before the reveal. The turn is played as soon as everyone is ready.
 
 ## The board
 
@@ -330,6 +452,8 @@ Send and receive JSON. Where a token is needed, send `Authorization: Bearer TOKE
 | `GET /api/keys` | session | | `keys`: a list of `{id, label, starts, created, last_used}` |
 | `POST /api/keys` | session | `label` | `id`, `label`, `key`. The only time you see the key |
 | `DELETE /api/keys/ID` | session | | Deletes the key |
+| `/api/bot`... | session or key | | [Hosted bots](#hosted-bots) |
+| `GET /api/matches`... | | | [Replays](#replays) |
 | `GET /api/ladder` | | | `people`, `bots`: the [ladders](#ranked-matches) |
 | `GET /api/rules` | | | The numbers behind the rules |
 
@@ -341,8 +465,9 @@ Send and receive JSON. Where a token is needed, send `Authorization: Bearer TOKE
 
 A body that isn't the right JSON is refused with 400, 415 or 422. Otherwise, when something goes wrong you get
 `{"error": "..."}` and one of these: 400 something in the request isn't
-allowed, 401 not signed in or wrong password, 403 needs a session and not a key, 404 no such key,
-409 username taken, 429 too many tries.
+allowed, 401 not signed in or wrong password, 403 needs a session and not a key, 404 nothing there,
+409 username taken, or a room that can't be joined, 429 too many tries, 503 hosted
+bots aren't available.
 
 ```sh
 curl https://rally.phin.tech/api/keys -H "Authorization: Bearer $SESSION" \
@@ -361,4 +486,4 @@ curl https://rally.phin.tech/api/keys -H "Authorization: Bearer $SESSION" \
 ## Running it yourself
 
 `just serve` starts a server at `http://127.0.0.1:8788`, with its own accounts. Point the example bot at it
-with `RALLY_SERVER=http://127.0.0.1:8788`.
+with `RALLY_SERVER=http://127.0.0.1:8788`. For hosted bots, run `just sandbox` beside it.
