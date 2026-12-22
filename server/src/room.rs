@@ -5,7 +5,8 @@
 //! docs/API.md describes these messages for people writing bots. Keep it in step.
 
 use crate::{
-    planner,
+    accounts::RankedMatch,
+    ladder, planner,
     sim::{self, Card, Orders, Sim},
 };
 use rand::Rng;
@@ -129,6 +130,14 @@ pub struct Room {
     /// The game itself, from the first start on.
     sim: Option<Sim>,
     empty_since: Option<Instant>,
+    ranked: Option<Ranked>,
+}
+
+struct Ranked {
+    program: bool,
+    /// Accounts, by seat.
+    players: [i64; 2],
+    result: Option<RankedMatch>,
 }
 
 fn seed() -> u32 {
@@ -176,7 +185,29 @@ impl Room {
             hands: vec![],
             sim: None,
             empty_since: None,
+            ranked: None,
         }
+    }
+
+    /// A match the server set up, for two players who are about to join it.
+    pub fn ranked(code: String, program: bool, players: [i64; 2]) -> Self {
+        let ranked = Some(Ranked { program, players, result: None });
+        Room { ranked, ..Room::new(code, ladder::settings(program)) }
+    }
+
+    /// The result of a ranked match, once.
+    pub fn take_result(&mut self) -> Option<RankedMatch> {
+        self.ranked.as_mut()?.result.take()
+    }
+
+    pub fn tell_ratings(&self, program: bool, ratings: [(i64, i64); 2]) {
+        let list: Vec<Value> = self
+            .seats
+            .iter()
+            .zip(ratings)
+            .map(|(s, (before, after))| json!({"name": s.name, "before": before, "after": after}))
+            .collect();
+        self.send_all(&json!({"t": "rated", "ladder": ladder::name(program), "ratings": list}));
     }
 
     // --- Sending ---
@@ -219,7 +250,7 @@ impl Room {
             self.send(
                 i,
                 &json!({"t": "room", "code": self.code, "config": self.config, "seats": seats,
-                "you": i, "lobby": self.phase == Phase::Lobby}),
+                "you": i, "lobby": self.phase == Phase::Lobby, "ranked": self.ranked.is_some()}),
             );
         }
     }
@@ -307,6 +338,13 @@ impl Room {
             self.seats[seat] = Seat::open();
         } else if quit {
             self.seats[seat].who = Sitter::Bot;
+            if self.ranked.is_some() && self.phase != Phase::Finished {
+                // Leaving while the last turn is still being shown isn't quitting.
+                match &self.sim {
+                    Some(sim) if sim.over => self.finish(sim.winner, false),
+                    _ => self.finish(Some(1 - seat), true),
+                }
+            }
         } else {
             let h = self.seats[seat].human_mut().unwrap();
             h.tx = None;
@@ -383,7 +421,7 @@ impl Room {
 
     /// Back to the lobby with the same people, after a match.
     pub fn again(&mut self, conn: u64) {
-        if self.phase != Phase::Finished || !self.is_host(conn) {
+        if self.phase != Phase::Finished || !self.is_host(conn) || self.ranked.is_some() {
             return;
         }
         self.phase = Phase::Lobby;
@@ -407,7 +445,7 @@ impl Room {
             .iter()
             .map(|s| json!({"name": s.name, "bot": s.human().is_none(), "program": s.human().is_some_and(|h| h.program)}))
             .collect();
-        let msg = json!({"t": "begin", "config": self.config, "seats": seats, "you": seat, "board": sim.board(),
+        let msg = json!({"t": "begin", "config": self.config, "seats": seats, "you": seat, "ranked": self.ranked.is_some(), "board": sim.board(),
             "state": sim.state()});
         self.send(seat, &msg);
     }
@@ -523,9 +561,18 @@ impl Room {
         if !sim.over {
             return self.next_turn();
         }
-        let winner = sim.winner.map_or(-1, |w| w as i64);
+        self.finish(sim.winner, false);
+    }
+
+    fn finish(&mut self, winner: Option<usize>, forfeit: bool) {
+        let Some(sim) = &self.sim else { return };
         self.phase = Phase::Finished;
-        self.send_all(&json!({"t": "finished", "winner": winner, "score": sim.score}));
+        let seat = winner.map_or(-1, |w| w as i64);
+        self.send_all(&json!({"t": "finished", "winner": seat, "score": sim.score, "forfeit": forfeit}));
+        if let Some(r) = &mut self.ranked {
+            let Config { map, mode, .. } = self.config;
+            r.result = Some(RankedMatch { program: r.program, players: r.players, map, mode, winner });
+        }
         self.tell_room();
     }
 }
@@ -719,5 +766,33 @@ mod tests {
         let seen = read(&mut ra);
         assert_eq!(seen.iter().filter(|m| m["t"] == "reveal").count(), turns);
         assert!(last(&seen, "finished").is_some());
+    }
+
+    #[test]
+    fn quitting_a_ranked_match_loses_it() {
+        let mut r = Room::ranked("TEST".into(), false, [7, 8]);
+        let (a, _ra) = channel(64);
+        let (b, mut rb) = channel(64);
+        r.join(1, "Ann", Standing::default(), Value::Null, a).unwrap();
+        r.join(2, "Bob", Standing::default(), Value::Null, b).unwrap();
+        r.start(1).unwrap();
+        r.leave(1, false);
+        assert!(r.take_result().is_none(), "a lost connection isn't quitting");
+        r.seats[0].human_mut().unwrap().tx = Some(channel(1).0);
+        r.leave(1, true);
+        assert_eq!(last(&read(&mut rb), "finished").unwrap()["winner"], 1);
+        let result = r.take_result().unwrap();
+        assert_eq!((result.players, result.winner), ([7, 8], Some(1)));
+        r.leave(2, true);
+        assert!(r.take_result().is_none(), "it only counts once");
+
+        let mut r = Room::ranked("TEST".into(), false, [7, 8]);
+        r.join(1, "Ann", Standing::default(), Value::Null, channel(64).0).unwrap();
+        r.join(2, "Bob", Standing::default(), Value::Null, channel(64).0).unwrap();
+        r.start(1).unwrap();
+        let sim = r.sim.as_mut().unwrap();
+        (sim.over, sim.winner) = (true, Some(0));
+        r.leave(1, true);
+        assert_eq!(r.take_result().unwrap().winner, Some(0), "Ann had already won");
     }
 }

@@ -3,6 +3,7 @@
 //! Passwords are kept as Argon2id hashes. Signing in gives out a random token, and only its SHA-256
 //! is stored, so a copy of the database can't be used to sign in as anyone.
 
+use crate::ladder;
 use argon2::{
     Argon2,
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
@@ -57,6 +58,15 @@ pub struct Key {
     pub last_used: Option<i64>,
 }
 
+#[derive(serde::Serialize)]
+pub struct Rank {
+    pub name: String,
+    pub rating: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub draws: i64,
+}
+
 pub struct Accounts {
     db: Mutex<Connection>,
 }
@@ -71,6 +81,22 @@ fn hash_password(password: &str) -> String {
 
 fn matches(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+}
+
+pub struct RankedMatch {
+    pub program: bool,
+    pub players: [i64; 2],
+    pub map: u8,
+    pub mode: u8,
+    /// Which of the two won, or none for a draw.
+    pub winner: Option<usize>,
+}
+
+/// Rating and games played.
+fn rating(db: &Connection, account: i64, program: bool) -> rusqlite::Result<(i64, i64)> {
+    let sql = "SELECT rating, wins + losses + draws FROM ratings WHERE account = ? AND program = ?";
+    let found = db.query_row(sql, params![account, program], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    Ok(found.unwrap_or((ladder::START, 0)))
 }
 
 fn random_token() -> String {
@@ -120,6 +146,26 @@ impl Accounts {
                  starts TEXT NOT NULL,
                  created INTEGER NOT NULL,
                  last_used INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS ratings (
+                 account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 program INTEGER NOT NULL,
+                 rating INTEGER NOT NULL,
+                 wins INTEGER NOT NULL DEFAULT 0,
+                 losses INTEGER NOT NULL DEFAULT 0,
+                 draws INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (account, program)
+             );
+             -- Every ranked match, so ratings can be worked out again if somebody finds a way to cheat.
+             CREATE TABLE IF NOT EXISTS ranked_matches (
+                 id INTEGER PRIMARY KEY,
+                 ended INTEGER NOT NULL,
+                 program INTEGER NOT NULL,
+                 map INTEGER NOT NULL,
+                 mode INTEGER NOT NULL,
+                 first INTEGER NOT NULL,
+                 second INTEGER NOT NULL,
+                 winner INTEGER
              );",
         )?;
         Ok(Accounts { db: Mutex::new(db) })
@@ -226,6 +272,49 @@ impl Accounts {
 
     pub fn delete_key(&self, account: i64, id: i64) -> Result<bool, Refused> {
         Ok(self.db().execute("DELETE FROM api_keys WHERE id = ? AND account = ?", [id, account])? == 1)
+    }
+
+    // --- Ratings ---
+
+    pub fn rating(&self, account: i64, program: bool) -> i64 {
+        rating(&self.db(), account, program).map_or(ladder::START, |r| r.0)
+    }
+
+    /// Takes in the result of a ranked match. Returns each player's rating before and after.
+    pub fn record(&self, m: &RankedMatch) -> rusqlite::Result<[(i64, i64); 2]> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let old = [rating(&db, m.players[0], m.program)?, rating(&db, m.players[1], m.program)?];
+        let mut out = [(0, 0); 2];
+        for (i, &(mine, games)) in old.iter().enumerate() {
+            let result = m.winner.map_or(0.5, |w| if w == i { 1.0 } else { 0.0 });
+            let new = ladder::new_rating(mine, old[1 - i].0, result, games);
+            db.execute(
+                "INSERT INTO ratings (account, program, rating, wins, losses, draws) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT DO UPDATE SET rating = ?3, wins = wins + ?4, losses = losses + ?5, draws = draws + ?6",
+                params![m.players[i], m.program, new, result == 1.0, result == 0.0, result == 0.5],
+            )?;
+            out[i] = (mine, new);
+        }
+        db.execute(
+            "INSERT INTO ranked_matches (ended, program, map, mode, first, second, winner) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![now(), m.program, m.map, m.mode, m.players[0], m.players[1], m.winner.map(|w| m.players[w])],
+        )?;
+        db.commit()?;
+        Ok(out)
+    }
+
+    /// The best 100, best first.
+    pub fn ladder(&self, program: bool) -> Result<Vec<Rank>, Refused> {
+        let db = self.db();
+        let mut q = db.prepare(
+            "SELECT name, rating, wins, losses, draws FROM ratings JOIN accounts ON accounts.id = account
+             WHERE program = ? ORDER BY rating DESC, wins DESC, name LIMIT 100",
+        )?;
+        let rows = q.query_map([program], |r| {
+            Ok(Rank { name: r.get(0)?, rating: r.get(1)?, wins: r.get(2)?, losses: r.get(3)?, draws: r.get(4)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn sign_out(&self, token: &str) -> Result<(), Refused> {
@@ -370,5 +459,19 @@ mod tests {
         assert!(a.new_key(ann.account, "one more").is_err());
         a.reset_password("Ann", "battery staple").unwrap();
         assert!(a.keys(ann.account).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ratings() {
+        let a = fresh();
+        let id = |name: &str| a.who(&a.sign_up(name, "correct horse").unwrap().1).unwrap().account;
+        let players = [id("Ann"), id("Bob")];
+        let m = |winner, program| RankedMatch { program, players, map: 0, mode: 0, winner };
+        assert_eq!(a.record(&m(Some(1), true)).unwrap(), [(1200, 1180), (1200, 1220)]);
+        a.record(&m(None, true)).unwrap();
+        let top = &a.ladder(true).unwrap();
+        assert_eq!((&*top[0].name, top[0].wins, top[0].draws, top[1].losses), ("Bob", 1, 1, 1));
+        assert!(top[0].rating < 1220 && a.rating(players[1], true) == top[0].rating);
+        assert!(a.ladder(false).unwrap().is_empty() && a.rating(players[1], false) == 1200, "people have their own");
     }
 }

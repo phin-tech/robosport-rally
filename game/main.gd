@@ -89,6 +89,7 @@ func help() -> void:
 		["Each register", "Dashes and cards move first, highest priority number first, shoving whoever is in the way. Then belts, then gears, then every weapon and wall laser fires at once. Last come repairs, checkpoints and salvage."],
 		["Mind the edges", "Pits and the edge of the board destroy robots. In Rally and Salvage they're rebuilt next turn. In Survival they aren't."],
 		["Time limits", "A match can limit each turn, your thinking for the whole match, or both. Out of time for a turn, what you have so far runs. Out for the match, your autopilot plays the rest."],
+		["Ranked", "With an account, a ranked match finds you an opponent near your rating. People and bots have a ladder each."],
 		["Previews", "The path on the board shows your program if nobody else moves. They will."],
 		["Keys", "1 to 0 play cards, Q W E R play actions, Tab changes robot, Backspace undoes, Space locks in."],
 	]
@@ -222,6 +223,8 @@ func online() -> void:
 		Look.row([Look.grow(code), Look.button("Join", func(): join.call(code.text))]),
 		Look.button("Create a room", func(): net.send({"t": "create", "name": Account.player_name(), "doctrine": Settings.autopilot(),
 			"config": {"map": 0, "mode": 0, "turns": 12, "clock": 90, "bank": 0, "public": true}}), true, 24),
+		Look.row([Look.grow(Look.button("Ranked match", ranked if Account.signed_in() else account, false, 22)),
+			Look.grow(Look.button("Ladder", ladder, false, 22))]),
 		Look.label("Open rooms", 22, Look.MUTED), list,
 		Look.row([Look.button("Refresh", func(): net.send({"t": "list"})), Look.button("Back", func():
 			net.close()
@@ -318,6 +321,49 @@ func api_keys() -> void:
 	_show("api_keys", Look.page(c))
 	refresh.call(refresh)
 
+## Wait for the server to find somebody. It picks the board and the mode.
+func ranked() -> void:
+	net_status = Look.label("", 20, Look.SAFETY)
+	var c := Look.col([
+		Look.label("Ranked match", 40, Look.TEXT, true),
+		Look.para("Looking for someone near your rating. The board and the mode are picked for you, with 45 seconds a turn. Leaving early counts as a loss.", 460, 18),
+		net_status, Look.button("Stop looking", func():
+			net.send({"t": "leave"})
+			online(), false, 24)], 12)
+	c.custom_minimum_size.x = 460
+	_show("ranked", Look.page(c))
+	net.open(Settings.server_url())
+	_join_queue()
+
+func _join_queue() -> void:
+	net.send({"t": "queue", "doctrine": Settings.autopilot()})
+
+func ladder() -> void:
+	var columns := Look.row([], 40)
+	var status := Look.label("One moment…", 20, Look.SAFETY)
+	_show("ladder", Look.page(Look.col([Look.label("Ladder", 40, Look.TEXT, true), status, columns,
+		Look.button("Back", online, true)], 12)))
+	var all := await Account.ladder(self)
+	if _shown != "ladder":
+		return
+	status.text = all.get("error", "")
+	status.visible = all.has("error")
+	if all.has("error"):
+		return
+	for l in [["People", all.people], ["Bots", all.bots]]:
+		var list := Look.col([Look.label(l[0], 26, Look.SAFETY, true)], 4)
+		list.custom_minimum_size.x = 330
+		if l[1].is_empty():
+			list.add_child(Look.label("Nobody yet.", 18, Look.MUTED))
+		for i in mini(12, l[1].size()):
+			var p: Dictionary = l[1][i]
+			var mine: bool = Account.signed_in() and p.name == Account.player_name()
+			var place := Look.label(str(i + 1), 20, Look.MUTED)
+			place.custom_minimum_size.x = 26
+			list.add_child(Look.row([place, Look.grow(Look.label(p.name, 20, Look.SAFETY if mine else Look.TEXT)),
+				Look.label("%d won, %d lost" % [p.wins, p.losses], 16, Look.MUTED), Look.label(str(int(p.rating)), 22, Look.TEXT, true)]))
+		columns.add_child(list)
+
 func _show_rooms() -> void:
 	var list: VBoxContainer = screen.get_meta("list")
 	Look.clear(list)
@@ -335,6 +381,11 @@ func _show_rooms() -> void:
 
 func _on_net(m: Dictionary) -> void:
 	match m.t:
+		"hello":
+			if _shown == "ranked": # a new connection has lost its place
+				_join_queue()
+		"queued":
+			_on_status("Your rating is %d. Waiting for an opponent…" % m.rating)
 		"rooms":
 			rooms = m.rooms
 			if _shown == "online":
@@ -349,12 +400,12 @@ func _on_net(m: Dictionary) -> void:
 				Settings.save()
 			_on_status(m.msg)
 		"account":
-			if m.name == null and _shown == "online":
+			if m.name == null and _shown in ["online", "ranked"]:
 				online()
 				_on_status("You've been signed out. Sign in again to use your account.")
 		"room":
 			room = m
-			if m.lobby:
+			if m.lobby and not m.ranked:
 				lobby()
 		"begin":
 			if _shown == "match" and _match != null and _match.session.online:
@@ -365,6 +416,10 @@ func _on_net(m: Dictionary) -> void:
 				s.leave()
 				online())
 			_match.rematch.connect(func():
+				if s.ranked:
+					s.leave()
+					ranked()
+					return
 				net.send({"t": "again"})
 				_match.toast("Waiting for the host to go again…"))
 			_show("match", _match, false)

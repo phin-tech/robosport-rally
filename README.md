@@ -40,6 +40,11 @@ after a rules change, remake it with
 Programs can play online with an API key. [docs/API.md](docs/API.md) is the full guide, and
 [examples/bot.mjs](examples/bot.mjs) a working bot to start from.
 
+## Ranked matches
+
+The server pairs up whoever is waiting, on a random board and mode, and keeps Elo ratings: one ladder for people
+and one for bots. Rooms you set up yourself never count. Every ranked result is kept in the database.
+
 ## Time limits
 
 A match can limit each turn, each player's thinking for the whole match, or both, online and on one machine.

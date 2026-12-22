@@ -25,13 +25,14 @@ assert.equal(keys.length, 1);
 assert.ok(!JSON.stringify(keys).includes(made.key), "the key isn't shown again");
 
 // Two copies of the example bot play each other.
-const bot = (...args) => {
-  const p = spawn("node", ["examples/bot.mjs", ...args], { env: { ...process.env, RALLY_SERVER: server, RALLY_KEY: made.key } });
+const play = (key, ...args) => {
+  const p = spawn("node", ["examples/bot.mjs", ...args], { env: { ...process.env, RALLY_SERVER: server, RALLY_KEY: key } });
   p.text = "";
   for (const s of [p.stdout, p.stderr]) s.on("data", (d) => (p.text += d));
   p.ended = new Promise((done) => p.on("close", done));
   return p;
 };
+const bot = (...args) => play(made.key, ...args);
 const until = async (f) => {
   for (let i = 0; i < 500; i++) {
     const got = f();
@@ -50,6 +51,20 @@ for (const p of [host, guest]) {
 }
 console.log(`bots: ${host.text.trim().split("\n").pop()} / ${guest.text.trim().split("\n").pop()}`);
 
+// Ranked: two accounts find each other, twice.
+const [, other] = await call("POST", "/api/accounts", null, { name: `${name}b`, password: "correct horse" });
+const [, key2] = await call("POST", "/api/keys", other.token, { label: "rival" });
+const rivals = [bot("ranked", "2"), play(key2.key, "ranked", "2")];
+await Promise.all(rivals.map((p) => p.ended));
+for (const p of rivals) assert.equal(p.text.match(/Rating \d+ -> \d+/g)?.length, 2, p.text);
+const [, ladder] = await call("GET", "/api/ladder");
+const mine = ladder.bots.filter((r) => r.name.startsWith(name));
+assert.equal(mine.length, 2);
+for (const r of mine) assert.equal(r.wins + r.losses + r.draws, 2);
+assert.ok(rivals[0].text.trim().endsWith(`-> ${mine.find((r) => r.name === name).rating}`));
+assert.deepEqual(ladder.people, []);
+console.log(`ranked: ${JSON.stringify(mine)}`);
+
 // One that never answers is played for when its second is up, all the way to the end.
 const seen = [];
 const ws = new WebSocket(server.replace("http", "ws") + "/ws");
@@ -57,6 +72,8 @@ ws.onmessage = ({ data }) => seen.push(JSON.parse(data));
 const got = (t) => until(() => seen.find((m) => m.t === t));
 await got("hello");
 const send = (m) => ws.send(JSON.stringify(m));
+send({ t: "queue" });
+assert.match((await got("error")).msg, /Sign in/);
 send({ t: "auth", token: made.key });
 await got("account");
 send({ t: "create", config: { map: 1, mode: 2, turns: 4, clock: 1, bank: 10 } });

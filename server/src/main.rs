@@ -8,6 +8,7 @@
 //! RALLY_WEB_DIR  folder with the exported web build (optional)
 
 mod accounts;
+mod ladder;
 mod planner;
 mod room;
 mod sim;
@@ -27,6 +28,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use futures_util::{SinkExt, StreamExt};
+use ladder::{Queue, Waiting};
 use room::{Config, Room, Standing, random_code};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,6 +64,8 @@ struct Hall {
     sign_ins_to: Limiter,
     sign_ups: Limiter,
     rooms: Mutex<HashMap<String, Room>>,
+    /// Lock `rooms` first.
+    queue: Mutex<Queue>,
     next_conn: AtomicU64,
     connections: AtomicUsize,
 }
@@ -76,6 +80,7 @@ impl Hall {
             sign_ins_to: Limiter::new(60, quarter_hour),
             sign_ups: Limiter::new(10, Duration::from_secs(3600)),
             rooms: Mutex::default(),
+            queue: Mutex::default(),
             next_conn: AtomicU64::default(),
             connections: AtomicUsize::default(),
         }
@@ -83,6 +88,10 @@ impl Hall {
 
     fn rooms(&self) -> MutexGuard<'_, HashMap<String, Room>> {
         self.rooms.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -104,6 +113,11 @@ enum FromClient {
         code: String,
         #[serde(default)]
         name: String,
+        #[serde(default)]
+        doctrine: Value,
+    },
+    /// Wait for a ranked match.
+    Queue {
         #[serde(default)]
         doctrine: Value,
     },
@@ -151,6 +165,7 @@ async fn main() {
         .route("/api/me", get(me))
         .route("/api/keys", get(list_keys).post(new_key))
         .route("/api/keys/{id}", delete(delete_key))
+        .route("/api/ladder", get(show_ladder))
         .route("/api/rules", get(rules))
         .layer(DefaultBodyLimit::max(4096));
     if let Ok(dir) = std::env::var("RALLY_WEB_DIR") {
@@ -305,6 +320,10 @@ async fn delete_key(State(hall): State<Arc<Hall>>, headers: HeaderMap, Path(id):
     Ok(Json(json!({})))
 }
 
+async fn show_ladder(State(hall): State<Arc<Hall>>) -> Reply {
+    Ok(Json(json!({"people": hall.accounts.ladder(false)?, "bots": hall.accounts.ladder(true)?})))
+}
+
 /// The numbers behind the rules, so a bot needn't copy them.
 async fn rules() -> Json<Value> {
     Json(sim::rules())
@@ -317,8 +336,47 @@ async fn housekeeping(hall: Arc<Hall>) {
     loop {
         tick.tick().await;
         let mut rooms = hall.rooms();
-        rooms.values_mut().for_each(Room::advance);
+        for room in rooms.values_mut() {
+            room.advance();
+            if let Some(result) = room.take_result() {
+                match hall.accounts.record(&result) {
+                    Ok(ratings) => room.tell_ratings(result.program, ratings),
+                    Err(e) => eprintln!("room {}: the result wasn't saved: {e}", room.code),
+                }
+            }
+        }
+        set_up_ranked(&hall, &mut rooms);
         rooms.retain(|_, r| !r.is_stale());
+    }
+}
+
+fn unused_code(rooms: &HashMap<String, Room>) -> Result<String, &'static str> {
+    if rooms.len() >= MAX_ROOMS {
+        return Err("The server is full. Try again in a few minutes.");
+    }
+    loop {
+        let code = random_code(4);
+        if !rooms.contains_key(&code) {
+            return Ok(code);
+        }
+    }
+}
+
+fn set_up_ranked(hall: &Hall, rooms: &mut HashMap<String, Room>) {
+    let mut queue = hall.queue();
+    while let Ok(code) = unused_code(rooms)
+        && let Some(pair) = queue.pair()
+    {
+        let program = pair[0].who.program;
+        let mut room = Room::ranked(code.clone(), program, [pair[0].who.account, pair[1].who.account]);
+        let host = pair[0].conn;
+        for w in pair {
+            let standing = Standing { member: true, program };
+            room.join(w.conn, &w.who.name, standing, w.doctrine, w.tx).expect("a new room has space");
+            queue.found.insert(w.conn, code.clone());
+        }
+        room.start(host).expect("both seats are taken");
+        rooms.insert(code, room);
     }
 }
 
@@ -375,8 +433,11 @@ async fn client(socket: WebSocket, hall: &Hall) {
             }
         }
     }
-    if let Some(code) = code
-        && let Some(room) = hall.rooms().get_mut(&code)
+    let mut rooms = hall.rooms();
+    let mut queue = hall.queue();
+    queue.remove(conn);
+    if let Some(code) = queue.found.remove(&conn).or(code)
+        && let Some(room) = rooms.get_mut(&code)
     {
         room.leave(conn, false);
     }
@@ -408,13 +469,23 @@ fn handle(
     };
     let standing = Standing { member: account.is_some(), program: account.as_ref().is_some_and(|a| a.program) };
     let mut rooms = hall.rooms();
-    // Taking a seat gives up any other one.
+    let mut queue = hall.queue();
+    if let Some(found) = queue.found.remove(&conn) {
+        *code = Some(found);
+    }
+    // Taking a seat gives up any other one, and any place in the queue.
     if matches!(
         msg,
-        FromClient::Create { .. } | FromClient::Join { .. } | FromClient::Rejoin { .. } | FromClient::Leave
-    ) && let Some(r) = code.take().and_then(|c| rooms.get_mut(&c))
-    {
-        r.leave(conn, true);
+        FromClient::Create { .. }
+            | FromClient::Join { .. }
+            | FromClient::Rejoin { .. }
+            | FromClient::Queue { .. }
+            | FromClient::Leave
+    ) {
+        queue.remove(conn);
+        if let Some(r) = code.take().and_then(|c| rooms.get_mut(&c)) {
+            r.leave(conn, true);
+        }
     }
     match msg {
         FromClient::List => {
@@ -422,13 +493,7 @@ fn handle(
             let _ = tx.try_send(json!({"t": "rooms", "rooms": open}).to_string());
         }
         FromClient::Create { name, config, doctrine } => {
-            if rooms.len() >= MAX_ROOMS {
-                return Err("The server is full. Try again in a few minutes.");
-            }
-            let mut fresh = random_code(4);
-            while rooms.contains_key(&fresh) {
-                fresh = random_code(4);
-            }
+            let fresh = unused_code(&rooms)?;
             let mut room = Room::new(fresh.clone(), config);
             room.join(conn, &name, standing, doctrine, tx.clone())?;
             rooms.insert(fresh.clone(), room);
@@ -444,6 +509,13 @@ fn handle(
                 tx.clone(),
             )?;
             *code = Some(c);
+        }
+        FromClient::Queue { doctrine } => {
+            let who = account.clone().ok_or("Sign in to play ranked matches.")?;
+            let rating = hall.accounts.rating(who.account, who.program);
+            let ladder = ladder::name(who.program);
+            queue.add(Waiting { conn, who, rating, doctrine, tx: tx.clone(), since: Instant::now().into() })?;
+            let _ = tx.try_send(json!({"t": "queued", "ladder": ladder, "rating": rating}).to_string());
         }
         FromClient::Rejoin { code: c, token } => {
             rooms.get_mut(&c).ok_or("That match is over.")?.rejoin(conn, &token, tx.clone())?;

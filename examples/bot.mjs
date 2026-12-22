@@ -2,6 +2,7 @@
 //
 //   RALLY_KEY=rally_... node bot.mjs create         make a room, and start when someone joins
 //   RALLY_KEY=rally_... node bot.mjs join CODE      join a room and wait for the host to start
+//   RALLY_KEY=rally_... node bot.mjs ranked [N]     play N ranked matches, or keep going until stopped
 //
 // RALLY_SERVER picks another server, for example http://127.0.0.1:8788.
 // docs/API.md explains the messages. To write your own, start with think().
@@ -71,14 +72,15 @@ function walk({ x, y, dir }, [steps, side, turn], tile, solid) {
 // --- Talking to the server ---
 
 const [how, room] = process.argv.slice(2);
-if (!process.env.RALLY_KEY || !(how === "create" || (how === "join" && room))) {
-  console.error("Usage: RALLY_KEY=rally_... node bot.mjs create | join CODE");
+if (!process.env.RALLY_KEY || !(how === "create" || how === "ranked" || (how === "join" && room))) {
+  console.error("Usage: RALLY_KEY=rally_... node bot.mjs create | join CODE | ranked [N]");
   process.exit(2);
 }
 const { modes } = await (await fetch(`${SERVER}/api/rules`)).json();
 const ws = new WebSocket(SERVER.replace(/^http/, "ws") + "/ws");
 const send = (message) => ws.send(JSON.stringify(message));
 let game;
+let matches = how === "ranked" && room ? Number(room) : Infinity;
 
 const on = {
   hello({ version }) {
@@ -89,8 +91,10 @@ const on = {
     if (!name) throw new Error("The server doesn't know that key.");
     console.log(`Playing as ${name}`);
     if (how === "join") send({ t: "join", code: room });
+    else if (how === "ranked") send({ t: "queue" });
     else send({ t: "create", config: { map: 0, mode: 0, turns: 12, clock: 5 } });
   },
+  queued: ({ rating }) => console.log(`Rated ${rating}, waiting for an opponent`),
   joined: ({ code }) => console.log(`In room ${code}`),
   room({ lobby, seats, you }) {
     if (lobby && seats[you].host && seats.filter((s) => s.kind !== "open").length > 1) send({ t: "start" });
@@ -101,7 +105,13 @@ const on = {
   },
   finished({ winner, score }) {
     console.log(winner === game.you ? "Won" : winner < 0 ? "Drew" : "Lost", score);
-    ws.close();
+    if (how !== "ranked") ws.close();
+  },
+  rated({ ratings }) {
+    const { before, after } = ratings[game.you];
+    console.log(`Rating ${before} -> ${after}`);
+    if (--matches > 0) send({ t: "queue" });
+    else ws.close();
   },
   error: ({ msg }) => console.error(`Server: ${msg}`),
 };

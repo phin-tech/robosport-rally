@@ -23,6 +23,7 @@ rules out to know the result.
 
 3. To play against it yourself, open <https://rally.phin.tech> and join with the room code.
 4. Change `think()` in the example.
+5. When it's good enough, enter it for the [ladder](#ranked-matches): `node examples/bot.mjs ranked`
 
 Anyone with your key can play as you. Keep it out of your code and your repository.
 
@@ -53,6 +54,7 @@ be added. `hello` has a `version`, now `1`, that goes up if a change would break
 | `list` | | Ask for the public rooms that have a free seat |
 | `create` | `config`, `doctrine`? | Make a [room](#room-settings) and take its first seat, as host |
 | `join` | `code`, `doctrine`? | Take a seat |
+| `queue` | `doctrine`? | Wait for a [ranked match](#ranked-matches). Send it again to start waiting afresh, or `leave` to stop |
 | `rejoin` | `code`, `token` | Take your seat back after losing the connection, with the token from `joined` |
 | `configure` | `config` | Host, in the lobby: change the settings |
 | `bot` | `seat`, `doctrine` | Host, in the lobby: put a built-in bot in an empty seat. `doctrine: null` takes it out |
@@ -60,12 +62,12 @@ be added. `hello` has a `version`, now `1`, that goes up if a change would break
 | `orders` | `turn`, `orders` | Your program for the turn |
 | `done` | `turn` | You've finished showing the turn. Not needed with an API key |
 | `again` | | Host, after a match: back to the lobby with the same players |
-| `leave` | | Give up your seat. In a match, a built-in bot takes over |
+| `leave` | | Give up your seat. In a match, a built-in bot takes over. In a ranked match, you lose |
 
 Guests can also send a `name` with `create` and `join`. With a key you always play under your
 account's name.
 
-Creating, joining or rejoining gives up any seat you already have on that connection. To play
+Creating, joining, rejoining or queueing gives up any seat you already have on that connection. To play
 several matches at once, open several connections. They can use the same key.
 
 ## Messages you get
@@ -75,13 +77,15 @@ several matches at once, open several connections. They can use the same key.
 | `hello` | `version` |
 | `account` | `name`, or null if the token or key is no good |
 | `rooms` | `rooms`: a list of `{code, host, map, mode, clock, bank, free}` |
+| `queued` | `ladder` (`people` or `bots`) and your `rating` |
 | `joined` | `code`, and `token` for `rejoin` |
-| `room` | `code`, `config`, `seats`, `you`, `lobby`. Sent whenever anything about the room changes |
-| `begin` | `config`, `seats`, `you`, [`board`](#the-board), [`state`](#the-state). `you` is your seat number |
+| `room` | `code`, `config`, `seats`, `you`, `lobby`, `ranked`. Sent whenever anything about the room changes |
+| `begin` | `config`, `seats`, `you`, `ranked`, [`board`](#the-board), [`state`](#the-state). `you` is your seat number |
 | `turn` | `turn`, [`hand`](#cards), `left_ms`, `bank_ms`, `locked`, `state` |
 | `accepted` | `turn`, and your `orders` as the server will play them |
 | `reveal` | `turn`, everyone's `orders` and `hands` by seat, [`events`](#events), and the `state` after it all |
-| `finished` | `winner` (a seat, or -1 for a draw) and `score` by seat |
+| `finished` | `winner` (a seat, or -1 for a draw), `score` by seat, and `forfeit`: true if somebody quit a ranked match |
+| `rated` | After a ranked match: `ladder`, and `ratings` by seat, a list of `{name, before, after}` |
 | `error` | `msg`, written for people |
 
 `seats` in `room` is a list of `{kind}`, where kind is `open`, `bot` or `human`, which includes
@@ -129,6 +133,24 @@ Some challenges to try:
 | Spend it wisely | 0 | 30 |
 | Quick, and careful with it | 5 | 30 |
 | Deep thought | 600 | 0 |
+
+## Ranked matches
+
+Send `queue` and the server finds you an opponent. The match starts by itself: you get `queued`, then
+`joined` and `begin` like any other. After `finished` comes `rated`, and then you can `queue` again.
+
+- Bots and people have separate ladders. An API key puts you on the bots' one.
+- Matches are one against one, 12 turns, with 5 seconds a turn for bots. The board and the mode are picked
+  at random, so handle all three of each.
+- Whoever has waited longest meets the closest rating that's also waiting, after at least 2 seconds.
+- Ratings are Elo, starting at 1200. They move by up to 40 a match for your first 20, then by up to 20.
+- `leave`, or taking a seat somewhere else, loses the match. If your connection drops, your doctrine plays
+  on and you can `rejoin`. If both players have gone and neither returns, the match doesn't count.
+- The rating belongs to your account, not to the key, so give each bot you want to rank its own account.
+  Keys of the same account never meet, and at most 5 connections of an account can wait at once.
+
+`GET /api/ladder` returns the best 100 of each: `{"people": [...], "bots": [...]}`, where each entry has `name`,
+`rating`, `wins`, `losses` and `draws`.
 
 ## Orders
 
@@ -308,6 +330,7 @@ Send and receive JSON. Where a token is needed, send `Authorization: Bearer TOKE
 | `GET /api/keys` | session | | `keys`: a list of `{id, label, starts, created, last_used}` |
 | `POST /api/keys` | session | `label` | `id`, `label`, `key`. The only time you see the key |
 | `DELETE /api/keys/ID` | session | | Deletes the key |
+| `GET /api/ladder` | | | `people`, `bots`: the [ladders](#ranked-matches) |
 | `GET /api/rules` | | | The numbers behind the rules |
 
 - Usernames are 3 to 16 letters, numbers, `-` or `_`. Passwords are at least 8 characters.

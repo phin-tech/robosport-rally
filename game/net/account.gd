@@ -34,6 +34,10 @@ static func keys(on: Node) -> Dictionary:
 static func new_key(on: Node, label: String) -> Dictionary:
 	return _or_error(await _ask(on, HTTPClient.METHOD_POST, "/api/keys", {"label": label}, here().get("token", "")))
 
+## {people: [...], bots: [...]} or {error}.
+static func ladder(on: Node) -> Dictionary:
+	return _or_error(await _ask(on, HTTPClient.METHOD_GET, "/api/ladder", {}))
+
 static func delete_key(on: Node, id: int) -> void:
 	await _ask(on, HTTPClient.METHOD_DELETE, "/api/keys/%d" % id, {}, here().get("token", ""))
 

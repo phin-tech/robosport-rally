@@ -26,6 +26,8 @@ var _waiting_turn := [] # a turn that arrived during playback
 var _movie := {}
 var _replaying := false
 var _here := true
+var _ratings := []
+var _quit_winner := -1 # who won because the other one quit
 
 var _overlay: BoardOverlay
 var _dock: PanelContainer
@@ -63,6 +65,8 @@ func _ready() -> void:
 	session.turn_opened.connect(_on_turn)
 	session.revealed.connect(_on_reveal)
 	session.seats_changed.connect(_on_seats)
+	session.forfeited.connect(_on_forfeit)
+	session.rated.connect(_on_rated)
 
 func _exit_tree() -> void:
 	_here = false
@@ -188,6 +192,7 @@ func _on_begun(c: Dictionary, s: Array, state: Dictionary) -> void:
 	if hud:
 		_show_waiting("Getting ready…")
 	if sim.over:
+		Sfx.play("win")
 		_show_result()
 
 func _on_turn(turn: int, hands: Dictionary, locked: bool) -> void:
@@ -240,6 +245,7 @@ func _on_reveal(data: Dictionary) -> void:
 	_playing = false
 	session.done(data.turn)
 	if sim.over:
+		Sfx.play("win")
 		_show_result()
 	elif not _waiting_turn.is_empty():
 		var t := _waiting_turn
@@ -698,21 +704,43 @@ func _show_cover(title: String, text: String, buttons: Array, colour := Look.TEX
 func _show_result() -> void:
 	if not hud:
 		return
-	Sfx.play("win")
 	var lines := []
 	for i in seats.size():
 		lines.append("%s: %d points, %d robots destroyed" % [seats[i].name, sim.score[i], sim.kills[i]])
-	var title := "A draw" if sim.winner < 0 else "%s wins" % seats[sim.winner].name
+	var winner := sim.winner if _quit_winner < 0 else _quit_winner
+	var title := "A draw" if winner < 0 else "%s wins" % seats[winner].name
+	if _quit_winner >= 0:
+		lines.push_front("%s left the match." % seats[1 - winner].name)
+	for r in _ratings:
+		lines.append("%s's rating: %d, %s%d" % [r.name, r.after, "+" if r.after >= r.before else "", r.after - r.before])
 	_show_waiting("Full time.")
-	_show_cover(title, "\n".join(lines), [["Play again", func(): rematch.emit()], ["Leave", func(): left.emit()]],
-		Look.TEXT if sim.winner < 0 else Look.TEAM[sim.winner])
+	_show_cover(title, "\n".join(lines), [["Find another match" if session.ranked else "Play again", func(): rematch.emit()], ["Leave", func(): left.emit()]],
+		Look.TEXT if winner < 0 else Look.TEAM[winner])
+
+func _on_forfeit(winner: int) -> void:
+	_quit_winner = winner
+	view.stop()
+	_end_movie()
+	_playing = false
+	_replaying = false
+	_waiting_turn = []
+	_seat = -1
+	_overlay.paths = {}
+	view.select(-1)
+	Sfx.play("win")
+	_show_result()
+
+func _on_rated(ratings: Array) -> void:
+	_ratings = ratings
+	if (sim.over or _quit_winner >= 0) and not _playing:
+		_show_result() # again, with the ratings
 
 func _ask_leave() -> void:
-	if sim == null or sim.over:
+	if sim == null or sim.over or _quit_winner >= 0:
 		left.emit()
 		return
 	var again := _cover != null
-	_show_cover("Leave this match?", "Your doctrine will play on without you." if session.online else "The match will be lost.",
+	_show_cover("Leave this match?", "It will count as a loss." if session.ranked else "Your doctrine will play on without you." if session.online else "The match will be lost.",
 		[["Keep playing", func():
 			_close_cover()
 			if again and _seat >= 0 and not _locked and not _playing:

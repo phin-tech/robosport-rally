@@ -11,8 +11,13 @@ signal turn_opened(turn: int, hands: Dictionary, locked: bool)
 signal revealed(data: Dictionary)
 signal seats_changed(seats: Array)
 signal finished
+## Somebody quit a ranked match, so it ended early.
+signal forfeited(winner: int)
+## What a ranked match did to ratings, by seat: {name, before, after}.
+signal rated(ratings: Array)
 
 var online := false
+var ranked := false
 
 func submit(_seat: int, _turn: int, _orders: Array) -> void: pass
 func take_back(_turn: int) -> void: pass
@@ -119,6 +124,7 @@ class Online extends Session:
 		match m.t:
 			"begin":
 				you = m.you
+				ranked = m.ranked
 				begun.emit(m.config, m.seats, m.state)
 			"turn":
 				_turn = m
@@ -130,7 +136,11 @@ class Online extends Session:
 				if not m.lobby:
 					seats_changed.emit(m.seats)
 			"finished":
+				if m.forfeit:
+					forfeited.emit(m.winner)
 				finished.emit()
+			"rated":
+				rated.emit(m.ratings)
 
 	func _count_down(what: String) -> float:
 		var ms = _turn.get(what)
