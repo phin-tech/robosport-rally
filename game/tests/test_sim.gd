@@ -10,8 +10,39 @@ func check(ok: bool, what: String) -> void:
 		failed += 1
 		print("FAIL: ", what)
 
+## Two people at one machine, each with 10 seconds a turn and 15 for the match.
+func clocks() -> void:
+	var s := Session.Local.new({"map": 0, "mode": 0, "turns": 12, "clock": 10, "bank": 15},
+		range(2).map(func(i): return {"name": str(i), "bot": false, "doctrine": {}}))
+	var asked := []
+	var played := []
+	s.turn_opened.connect(func(_t, hands, _l): asked.append(hands.keys()))
+	s.revealed.connect(func(d): played.append(d.turn))
+	s.start()
+	check(s.time_left(0) == -1.0, "no clock until they see their cards")
+	s.start_clock(0)
+	s._opened[0] -= 9000
+	check(absf(s.time_left(0) - 1) < 0.1, "the turn runs out first")
+	s.submit(0, 1, [[], [], []])
+	s.start_clock(1)
+	check(s.time_left(1) > 9.9 and played.is_empty(), "each has their own clock")
+	s.submit(1, 1, [[], [], []])
+	s.done(1)
+	s.start_clock(0)
+	check(absf(s.time_left(0) - 6) < 0.1, "then the match")
+	s._opened[0] -= 7000
+	s.submit(0, 2, [[], [], []])
+	s.start_clock(1)
+	s.submit(1, 2, [[], [], []])
+	s.done(2)
+	check(asked == [[0, 1], [0, 1], [1]] and played == [1, 2] and s.seats[0].out_of_time, "out of time, the autopilot plays")
+	s.start_clock(1)
+	s.submit(1, 3, [[], [], []])
+	check(played == [1, 2, 3], "and nobody waits for them")
+
 func _initialize() -> void:
 	_run()
+	clocks()
 	print("%d checks, %d failed" % [checks, failed])
 	quit(1 if failed else 0)
 
@@ -180,7 +211,10 @@ func _run() -> void:
 				check(a.clean_orders(orders[seat], hands[seat], seat) == orders[seat], "bot orders are legal")
 			a.resolve(orders, hands)
 			b.resolve(JSON.parse_string(JSON.stringify(orders)), hands)
-			check(a.fingerprint() == b.fingerprint(), "same result after JSON")
+			check(a.state() == b.state(), "same result after JSON")
+			var c := Sim.create((g / 3) % 3, mode, seats, 12)
+			c.load_state(Net.whole(JSON.parse_string(JSON.stringify(a.state()))))
+			check(c.state() == a.state(), "a state survives being sent")
 			var where := {}
 			for r in a.robots:
 				if r.alive:

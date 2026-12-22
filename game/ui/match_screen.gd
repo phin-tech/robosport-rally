@@ -15,7 +15,7 @@ var seats := []
 var _turn := 0
 var _seat := -1 # whose hands are on the controls, or -1
 var _to_program := []
-var _hand_seeds := {}
+var _hands := {}
 var _hand := []
 var _orders := [] # [robot][register] for _seat
 var _robot := 0
@@ -24,7 +24,7 @@ var _locked := false
 var _playing := false
 var _waiting_turn := [] # a turn that arrived during playback
 var _movie := {}
-var _clock := -1.0
+var _replaying := false
 var _here := true
 
 var _overlay: BoardOverlay
@@ -63,7 +63,6 @@ func _ready() -> void:
 	session.turn_opened.connect(_on_turn)
 	session.revealed.connect(_on_reveal)
 	session.seats_changed.connect(_on_seats)
-	session.notice.connect(toast)
 
 func _exit_tree() -> void:
 	_here = false
@@ -145,15 +144,35 @@ func toast(text: String, stay := 4.0) -> void:
 func _process(dt: float) -> void:
 	if hud:
 		view.dock = lerpf(view.dock, _dock.size.y / maxf(1, size.y), minf(1, dt * 8))
-		if _clock > 0 and not _playing:
-			_clock = maxf(0, _clock - dt)
-			_clock_label.text = "%d:%02d" % [int(ceil(_clock)) / 60, int(ceil(_clock)) % 60]
-		else:
-			_clock_label.text = ""
+		_tick()
+
+## Shows the time left, and sends in whatever is there when it runs out.
+func _tick() -> void:
+	var left_ := session.time_left(_seat) if _seat >= 0 and not _locked else -1.0
+	_clock_label.text = ""
+	if left_ < 0:
+		return
+	var all := session.match_time_left(_seat)
+	_clock_label.text = "%.1f" % left_ if left_ < 10 else _minutes(left_)
+	if all >= 0 and all > left_:
+		_clock_label.text += " (match %s)" % _minutes(all)
+	_clock_label.modulate = Look.BAD.lightened(0.3) if left_ < 5 else Color.WHITE
+	# Online, leave time for it to reach the server.
+	if left_ <= (0.3 if session.online else 0.0):
+		if _replaying:
+			view.stop()
+			_end_movie()
+			_playing = false
+			_replaying = false
+		toast("Time! Running what you had.")
+		_send()
+
+func _minutes(secs: float) -> String:
+	return "%d:%02d" % [int(ceil(secs)) / 60, int(ceil(secs)) % 60]
 
 # --- What the session tells us ---
 
-func _on_begun(c: Dictionary, s: Array, history: Array) -> void:
+func _on_begun(c: Dictionary, s: Array, state: Dictionary) -> void:
 	config = c
 	seats = s
 	_playing = false
@@ -161,31 +180,38 @@ func _on_begun(c: Dictionary, s: Array, history: Array) -> void:
 	_movie = {}
 	_close_cover()
 	sim = Sim.create(int(c.map), int(c.mode), s.size(), int(c.turns))
-	for h in history:
-		_work_out(h)
+	sim.load_state(state)
+	_turn = sim.turn
 	view.setup(sim)
 	_overlay.sim = sim
 	_refresh_scores()
 	if hud:
 		_show_waiting("Getting ready…")
-	if not history.is_empty():
-		_report(int(history[-1].turn))
-		if sim.over:
-			_show_result()
+	if sim.over:
+		_show_result()
 
-func _on_turn(turn: int, hand_seeds: Dictionary, left: int, locked: bool) -> void:
+func _on_turn(turn: int, hands: Dictionary, locked: bool) -> void:
+	if _replaying and session.time_left(hands.keys()[0]) >= 0: # don't let a replay eat into their time
+		view.stop()
+		_end_movie()
+		_playing = false
 	if _playing:
-		_waiting_turn = [turn, hand_seeds, left, locked]
+		_waiting_turn = [turn, hands, locked]
 		return
+	_replaying = false
 	_turn = turn
-	_clock = left
-	_hand_seeds = hand_seeds
-	_to_program = hand_seeds.keys()
+	_hands = hands
+	_to_program = hands.keys()
 	_locked = locked
 	_refresh_scores()
 	if locked:
 		_seat = _to_program[0]
 		_show_waiting("Your program is in. Waiting for the others…")
+		return
+	var first: int = _to_program[0]
+	if session.time_left(first) == 0:
+		_seat = -1
+		_show_waiting("You're out of time. Your autopilot is playing.")
 		return
 	_next_programmer()
 
@@ -194,60 +220,46 @@ func _on_seats(s: Array) -> void:
 		seats[i].locked = s[i].get("locked", false)
 		seats[i].away = s[i].kind == "human" and not s[i].online
 		seats[i].bot = s[i].kind == "bot"
+		seats[i].out_of_time = s[i].get("out_of_time", false)
 	_refresh_scores()
-
-## Everyone's orders are in: fill in for the bots and move the game on.
-func _work_out(data: Dictionary) -> Dictionary:
-	var hands := []
-	var orders := []
-	for seat in sim.seats:
-		hands.append(Cards.deal(int(data.hand_seeds[seat])))
-		var o = data.orders[seat]
-		if o == null:
-			var d = seats[seat].get("doctrine")
-			o = Planner.plan(sim, seat, hands[seat], d if d is Dictionary else {}, int(data.seed))
-		orders.append(sim.clean_orders(o, hands[seat], seat))
-	var before := sim.clone()
-	return {"before": before, "events": sim.resolve(orders, hands), "orders": orders, "hands": hands}
-
-func _report(turn: int) -> void:
-	session.done(turn, sim.fingerprint(), sim.over, sim.winner)
 
 func _on_reveal(data: Dictionary) -> void:
 	_seat = -1
+	_waiting_turn = []
+	_replaying = false
 	_playing = true
 	_overlay.paths = {}
 	_overlay.aiming = false
 	view.select(-1)
 	_close_cover()
-	if hud:
-		_show_waiting("Working out the turn…")
-	await get_tree().process_frame
-	if not _here:
-		return
-	_movie = _work_out(data)
-	await _show_movie()
-	if not _here:
+	_movie = data
+	_movie.before = sim.clone()
+	sim.load_state(data.state)
+	if not await _show_movie():
 		return
 	_playing = false
-	_report(int(data.turn))
+	session.done(data.turn)
 	if sim.over:
 		_show_result()
 	elif not _waiting_turn.is_empty():
 		var t := _waiting_turn
 		_waiting_turn = []
-		_on_turn(t[0], t[1], t[2], t[3])
+		_on_turn(t[0], t[1], t[2])
 
-func _show_movie() -> void:
+## False if something else took over the board before the end.
+func _show_movie() -> bool:
 	view.sync(_movie.before)
 	_overlay.sim = _movie.before
 	_shown_score = _movie.before.score.duplicate()
 	if hud:
 		_show_strip()
 		_replay.disabled = true
-	await view.play(_movie.events)
-	if not _here:
-		return
+	if not await view.play(_movie.events) or not _here:
+		return false
+	_end_movie()
+	return true
+
+func _end_movie() -> void:
 	_shown_score = []
 	_overlay.sim = sim
 	view.sync(sim)
@@ -260,22 +272,23 @@ func _on_replay() -> void:
 	if _playing or _movie.is_empty():
 		return
 	_playing = true
+	_replaying = true
 	_overlay.paths = {}
 	_overlay.aiming = false
 	view.select(-1)
 	var cover_was := _cover != null and _cover.visible
 	if cover_was:
 		_cover.visible = false
-	await _show_movie()
-	if not _here:
+	if not await _show_movie():
 		return
 	_playing = false
+	_replaying = false
 	if cover_was and _cover != null:
 		_cover.visible = true
 	if not _waiting_turn.is_empty():
 		var t := _waiting_turn
 		_waiting_turn = []
-		_on_turn(t[0], t[1], t[2], t[3])
+		_on_turn(t[0], t[1], t[2])
 	elif sim.over:
 		_show_waiting("Full time.")
 	elif _seat >= 0 and not _locked and not cover_was:
@@ -318,6 +331,8 @@ func _refresh_scores() -> void:
 		var state := ""
 		if seats[i].get("away", false):
 			state = "away"
+		elif seats[i].get("out_of_time", false):
+			state = "out of time"
 		elif session.online and not seats[i].get("bot", false) and seats[i].get("locked", false):
 			state = "ready"
 		var value := str(score[i])
@@ -350,7 +365,7 @@ func _next_programmer() -> void:
 		_seat = -1
 		return
 	_seat = _to_program.pop_front()
-	_hand = Cards.deal(_hand_seeds[_seat])
+	_hand = _hands[_seat]
 	_orders = [[null, null, null, null, null], [null, null, null, null, null], [null, null, null, null, null]]
 	_robot = 0
 	_slot = 0
@@ -359,15 +374,17 @@ func _next_programmer() -> void:
 	if not _alive_any():
 		_send()
 		return
-	if _hand_seeds.size() > 1:
+	if _hands.size() > 1:
 		_overlay.paths = {}
 		view.select(-1)
 		_show_waiting("")
 		_show_cover("%s, you're up" % seats[_seat].name, "Everyone else, look away.", [
 			["Show my cards", func():
 				_close_cover()
+				session.start_clock(_seat)
 				_show_program()]], Look.TEAM[_seat])
 	else:
+		session.start_clock(_seat)
 		_show_program()
 
 func _alive_any() -> bool:

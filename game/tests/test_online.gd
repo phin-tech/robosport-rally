@@ -8,9 +8,9 @@ class Client extends Node:
 	var sim: Sim
 	var seats := []
 	var you := 0
-	var prints := {} # turn -> fingerprint
+	var boards := {} # turn -> the state we were told
+	var drawn := true # our own rules agree with the referee
 	var over := false
-	var desync := false
 	var errors := []
 	var room := {}
 	var drop_on := -1
@@ -20,18 +20,12 @@ class Client extends Node:
 		add_child(net)
 		net.message.connect(_on)
 
+	## Plays the same turn with the game's own rules, to see that previews can be trusted.
 	func work(d: Dictionary) -> void:
-		var hands := []
-		var orders := []
-		for i in sim.seats:
-			hands.append(Cards.deal(int(d.hand_seeds[i])))
-			var o = d.orders[i]
-			if o == null:
-				var doc = seats[i].doctrine
-				o = Planner.plan(sim, i, hands[i], doc if doc is Dictionary else {}, int(d.seed))
-			orders.append(o)
-		sim.resolve(orders, hands)
-		prints[int(d.turn)] = sim.fingerprint()
+		var events := sim.resolve(d.orders, d.hands)
+		if events != d.events or sim.state() != d.state:
+			drawn = false
+		boards[d.turn] = d.state
 
 	func _on(m: Dictionary) -> void:
 		match m.t:
@@ -40,26 +34,21 @@ class Client extends Node:
 			"error":
 				errors.append(m.msg)
 			"begin":
-				returned = not m.history.is_empty()
-				you = int(m.you)
+				returned = sim != null
+				you = m.you
 				seats = m.seats
-				sim = Sim.create(int(m.config.map), int(m.config.mode), seats.size(), int(m.config.turns))
-				for h in m.history:
-					work(h)
-				if returned:
-					net.send({"t": "done", "turn": m.history[-1].turn, "hash": sim.fingerprint(), "over": sim.over, "winner": sim.winner})
+				sim = Sim.create(m.config.map, m.config.mode, seats.size(), m.config.turns)
+				sim.load_state(m.state)
 			"turn":
-				if int(m.turn) == drop_on:
+				if m.turn == drop_on:
 					drop_on = -1
 					net._ws.close()
 					return
-				var o := Planner.plan(sim, you, Cards.deal(int(m.hand_seed)), Doctrine.presets()[you], 5)
+				var o := Planner.plan(sim, you, m.hand, Doctrine.presets()[you], 5)
 				net.send({"t": "orders", "turn": m.turn, "orders": o})
 			"reveal":
 				work(m)
-				net.send({"t": "done", "turn": m.turn, "hash": sim.fingerprint(), "over": sim.over, "winner": sim.winner})
-			"desync":
-				desync = true
+				net.send({"t": "done", "turn": m.turn})
 			"finished":
 				over = true
 
@@ -99,7 +88,7 @@ func _go() -> void:
 	await until(func(): return a.net._open)
 	Settings.data.account = {} # Bob is a guest
 	b.net.open(Settings.server_url())
-	a.net.send({"t": "create", "name": "Ann", "config": {"map": 1, "mode": 1, "turns": 8, "clock": 60}, "doctrine": Doctrine.presets()[0]})
+	a.net.send({"t": "create", "name": "Ann", "config": {"map": 1, "mode": 1, "turns": 8, "clock": 60, "bank": 600}, "doctrine": Doctrine.presets()[0]})
 	var ok := await until(func(): return not a.room.is_empty())
 	if ok:
 		if "--accounts" in OS.get_cmdline_user_args():
@@ -117,8 +106,7 @@ func _go() -> void:
 		a.net.send({"t": "start"})
 		var done := await until(func(): return a.over and b.over)
 		ok = ok and done
-	var same := not a.prints.is_empty() and a.prints == b.prints
-	
-	print("finished %s, %d turns, same result every turn %s, desync %s, dropped and returned %s, errors %s" % [ok, a.prints.size(),
-		same, a.desync or b.desync, b.returned, a.errors + b.errors])
-	quit(0 if ok and same and b.returned and not a.desync and a.errors.is_empty() else 1)
+	var same := a.boards.size() > 3 and a.sim.state() == b.sim.state() and a.sim.over
+	print("finished %s, %d turns, both ended on the same board %s, the game's rules agree with the referee %s, dropped and returned %s, errors %s" % [
+		ok, a.boards.size(), same, a.drawn and b.drawn, b.returned, a.errors + b.errors])
+	quit(0 if ok and same and b.returned and a.drawn and b.drawn and a.errors.is_empty() else 1)

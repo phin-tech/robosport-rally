@@ -1,8 +1,9 @@
 class_name Sim
 extends RefCounted
 ## The whole rulebook. resolve() takes everybody's orders and returns what happened, as a list of
-## events for the view to act out. Integers only and no global state: online, every client runs this
-## on the same orders and must reach the same result.
+## events for the view to act out. Offline this referees the game. Online the server does, with its
+## own copy in server/src/sim.rs, and this only draws previews. The two must agree event for event:
+## change one, change the other, then run `just test`.
 
 const REGISTERS := 5
 const SQUAD := 3
@@ -101,14 +102,44 @@ func clone() -> Sim:
 	s.winner = winner
 	return s
 
-func fingerprint() -> String:
-	var parts := [turn, score, kills, over, winner]
+## Everything needed to show the game as it stands, in the form the server sends it.
+func state() -> Dictionary:
+	var bots := []
 	for r in robots:
-		parts.append([r.x, r.y, r.dir, r.hp, r.alive])
+		bots.append({"id": r.id, "seat": r.seat, "kind": r.kind, "x": r.x, "y": r.y, "dir": r.dir, "hp": r.hp, "alive": r.alive})
+	var boxes := []
 	for i in tiles.size():
-		if crates.has(i) or salvage.has(i):
-			parts.append([i, crates.get(i, 0)])
-	return str(parts).sha256_text().left(16)
+		if crates.has(i):
+			boxes.append([i, crates[i]])
+	return {"turn": turn, "score": score.duplicate(), "kills": kills.duplicate(), "over": over, "winner": winner,
+		"robots": bots, "crates": boxes, "salvage": salvage.keys()}
+
+func load_state(d: Dictionary) -> void:
+	turn = d.turn
+	score = d.score.duplicate()
+	kills = d.kills.duplicate()
+	over = d.over
+	winner = d.winner
+	for r in d.robots:
+		robots[r.id].merge(r, true)
+	crates = {}
+	for c in d.crates:
+		crates[c[0]] = c[1]
+	salvage = {}
+	for i in d.salvage:
+		salvage[i] = true
+
+## Fill in for bots (null orders), play the turn, and report it the way the server does.
+func referee(sent: Array, hands: Array, doctrines: Array, plan_seed: int) -> Dictionary:
+	var orders := []
+	for seat in seats:
+		var o = sent[seat]
+		if o == null:
+			o = Planner.plan(self, seat, hands[seat], doctrines[seat], plan_seed)
+		orders.append(clean_orders(o, hands[seat], seat))
+	var at := turn
+	var happened := resolve(orders, hands)
+	return {"turn": at, "orders": orders, "hands": hands, "events": happened, "state": state()}
 
 # --- Looking at the board ---
 

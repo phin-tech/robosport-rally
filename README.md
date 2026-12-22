@@ -23,21 +23,34 @@ cards. A doctrine can be an opponent, your autopilot for a turn, or your stand-i
 | `game/ai/` | Doctrines, and the planner that carries them out |
 | `game/net/` | Where orders come from: this machine, or the server |
 | `game/view/`, `game/ui/` | The 3D board that acts out events, and the screens |
-| `server/` | The match server, in Rust |
+| `server/` | The match server and referee, in Rust |
 
-The server doesn't know the rules. It deals each squad a secret hand, holds everyone's orders until
-all are in, then sends the same orders to every client, and each client works out the same turn. So:
+The server is the referee. It deals each squad a secret hand, holds everyone's orders until all are in,
+plays the turn, and tells every client what happened. Clients never report results.
 
-- `game/sim` and `game/ai` must stay deterministic: whole numbers only, and no `randi()`.
-- Clients send a fingerprint of the board after each turn, and the server warns the room if they differ.
-- A rules change means everyone in a match needs the same version of the game.
+That means the rules and the AI exist twice: in GDScript for offline play and path previews, and in Rust
+(`server/src/sim.rs` and `planner.rs`) for online play. They must agree exactly. `just test` has Godot record
+whole games and checks that the server plays every one of them the same, event for event, so a change to one
+side fails until the other matches. `server/tests/recording.jsonl` is a small recording for plain `cargo test`;
+after a rules change, remake it with
+`godot --headless --path game -s tests/record.gd -- $PWD/server/tests/recording.jsonl`.
+
+## Bots of your own
+
+Programs can play online with an API key. [docs/API.md](docs/API.md) is the full guide, and
+[examples/bot.mjs](examples/bot.mjs) a working bot to start from.
+
+## Time limits
+
+A match can limit each turn, each player's thinking for the whole match, or both, online and on one machine.
+Run out of time for a turn and what you've programmed so far runs. Run out for the match and your doctrine
+plays the rest.
 
 ## Accounts
 
-Playing doesn't need an account; having one keeps your name yours. They're a username and a password,
-in a SQLite file in the server's `RALLY_DATA_DIR`. The HTTP calls are listed at the top of
-`server/src/main.rs`, and a program can use the same ones. There's no email, so whoever runs the
-server resets lost passwords with `rally-server set-password NAME`.
+Playing doesn't need an account; having one keeps your name yours and lets you make API keys. They're a
+username and a password, in a SQLite file in the server's `RALLY_DATA_DIR`. There's no email, so whoever runs
+the server resets lost passwords with `rally-server set-password NAME`.
 
 ## Working on it
 

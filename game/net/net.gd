@@ -5,6 +5,8 @@ extends Node
 signal message(m: Dictionary)
 signal status(text: String) # "" once connected
 
+const VERSION := 1 # of the messages. The server says its own in "hello".
+
 var url := ""
 var in_room := false
 var _ws: WebSocketPeer
@@ -30,7 +32,7 @@ func _dial() -> void:
 	if _ws.connect_to_url(url) != OK:
 		_lost()
 
-## JSON turns every number into a float on the way in. The server wants whole numbers back.
+## JSON makes every number a float. Everything we send or receive is a whole number.
 static func whole(v):
 	if v is float and v == floorf(v):
 		return int(v)
@@ -100,6 +102,9 @@ func _process(dt: float) -> void:
 			while _ws != null and _ws.get_available_packet_count() > 0:
 				var m = JSON.parse_string(_ws.get_packet().get_string_from_utf8())
 				if m is Dictionary and m.get("t") is String:
+					m = whole(m)
+					if m.t == "hello" and m.version != VERSION:
+						m = {"t": "error", "msg": "This version of the game is out of date. Get the new one to play online."}
 					if m.t == "joined":
 						in_room = true
 						Settings.data.seat = {"code": m.code, "token": m.token}

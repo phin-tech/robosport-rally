@@ -1,13 +1,5 @@
-//! Robosport Rally's match server: a WebSocket at /ws, accounts under /api, and the browser build of
-//! the game at /.
-//!
-//!   POST   /api/accounts  {name, password}  sign up; returns {name, token}
-//!   POST   /api/sessions  {name, password}  sign in; returns {name, token}
-//!   GET    /api/me        whose token this is
-//!   DELETE /api/sessions  sign out
-//!
-//! The last two take the token as `Authorization: Bearer <token>`. On the WebSocket, send it as
-//! {"t": "auth", "token": "..."} before taking a seat. Everything else works without an account.
+//! Robosport Rally's match server: a WebSocket at /ws, accounts and rules under /api, and the browser
+//! build of the game at /. docs/API.md describes all of it for people writing bots.
 //!
 //! `rally-server set-password NAME` reads a new password from standard input.
 //!
@@ -16,13 +8,15 @@
 //! RALLY_WEB_DIR  folder with the exported web build (optional)
 
 mod accounts;
+mod planner;
 mod room;
+mod sim;
 
-use accounts::{Accounts, Limiter, Refused};
+use accounts::{Accounts, Identity, Limiter, Refused};
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, State,
+        DefaultBodyLimit, Path, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{
@@ -30,10 +24,10 @@ use axum::{
         header::{AUTHORIZATION, CACHE_CONTROL},
     },
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use room::{Config, Room, random_code};
+use room::{Config, Room, Standing, random_code};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -50,11 +44,13 @@ use tokio::{
 };
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
+/// Goes up when a message changes in a way that would break an existing client.
+const VERSION: u32 = 1;
 const MAX_ROOMS: usize = 500;
 const MAX_CONNECTIONS: usize = 1000;
 const MAX_MESSAGE: usize = 16 * 1024;
 /// Messages a client may send in any one second.
-const MAX_RATE: u32 = 30;
+const MAX_RATE: u32 = 100;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENT_LIMIT: Duration = Duration::from_secs(50);
 
@@ -98,6 +94,7 @@ enum FromClient {
     },
     List,
     Create {
+        #[serde(default)]
         name: String,
         config: Config,
         #[serde(default)]
@@ -105,6 +102,7 @@ enum FromClient {
     },
     Join {
         code: String,
+        #[serde(default)]
         name: String,
         #[serde(default)]
         doctrine: Value,
@@ -129,9 +127,6 @@ enum FromClient {
     },
     Done {
         turn: u32,
-        hash: String,
-        over: bool,
-        winner: i64,
     },
     Again,
     Leave,
@@ -154,6 +149,9 @@ async fn main() {
         .route("/api/accounts", post(sign_up))
         .route("/api/sessions", post(sign_in).delete(sign_out))
         .route("/api/me", get(me))
+        .route("/api/keys", get(list_keys).post(new_key))
+        .route("/api/keys/{id}", delete(delete_key))
+        .route("/api/rules", get(rules))
         .layer(DefaultBodyLimit::max(4096));
     if let Ok(dir) = std::env::var("RALLY_WEB_DIR") {
         app = app.fallback_service(ServeDir::new(dir).precompressed_gzip());
@@ -190,7 +188,7 @@ fn command(accounts: &Accounts, args: &[String]) {
     let mut password = String::new();
     std::io::stdin().read_line(&mut password).unwrap();
     match accounts.reset_password(name, password.trim_end_matches(['\r', '\n'])) {
-        Ok(true) => eprintln!("Done. They've been signed out everywhere."),
+        Ok(true) => eprintln!("Done. They've been signed out everywhere, and their API keys are gone."),
         Ok(false) => eprintln!("There's no account called {name}."),
         Err(e) => eprintln!("Not changed: {e:?}"),
     }
@@ -266,17 +264,56 @@ async fn sign_out(State(hall): State<Arc<Hall>>, headers: HeaderMap) -> Reply {
     Ok(Json(json!({})))
 }
 
-async fn me(State(hall): State<Arc<Hall>>, headers: HeaderMap) -> Reply {
-    match bearer(&headers).and_then(|t| hall.accounts.who(t)) {
-        Some(name) => Ok(Json(json!({ "name": name }))),
-        None => Err(no(StatusCode::UNAUTHORIZED, "You're not signed in.")),
+fn caller_is(hall: &Hall, headers: &HeaderMap) -> Result<Identity, (StatusCode, Json<Value>)> {
+    bearer(headers).and_then(|t| hall.accounts.who(t)).ok_or(no(StatusCode::UNAUTHORIZED, "You're not signed in."))
+}
+
+/// A leaked key shouldn't be able to make more keys, so managing them takes a session.
+fn person(hall: &Hall, headers: &HeaderMap) -> Result<i64, (StatusCode, Json<Value>)> {
+    match caller_is(hall, headers)? {
+        i if i.program => Err(no(StatusCode::FORBIDDEN, "Sign in with your password to manage API keys.")),
+        i => Ok(i.account),
     }
+}
+
+async fn me(State(hall): State<Arc<Hall>>, headers: HeaderMap) -> Reply {
+    let i = caller_is(&hall, &headers)?;
+    Ok(Json(json!({"name": i.name, "program": i.program})))
+}
+
+async fn list_keys(State(hall): State<Arc<Hall>>, headers: HeaderMap) -> Reply {
+    let account = person(&hall, &headers)?;
+    Ok(Json(json!({"keys": hall.accounts.keys(account)?})))
+}
+
+#[derive(Deserialize)]
+struct NewKey {
+    label: String,
+}
+
+async fn new_key(State(hall): State<Arc<Hall>>, headers: HeaderMap, Json(k): Json<NewKey>) -> Reply {
+    let account = person(&hall, &headers)?;
+    let (key, secret) = hall.accounts.new_key(account, &k.label)?;
+    Ok(Json(json!({"id": key.id, "label": key.label, "key": secret})))
+}
+
+async fn delete_key(State(hall): State<Arc<Hall>>, headers: HeaderMap, Path(id): Path<i64>) -> Reply {
+    let account = person(&hall, &headers)?;
+    if !hall.accounts.delete_key(account, id)? {
+        return Err(no(StatusCode::NOT_FOUND, "You have no key with that id."));
+    }
+    Ok(Json(json!({})))
+}
+
+/// The numbers behind the rules, so a bot needn't copy them.
+async fn rules() -> Json<Value> {
+    Json(sim::rules())
 }
 
 // --- Matches ---
 
 async fn housekeeping(hall: Arc<Hall>) {
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         tick.tick().await;
         let mut rooms = hall.rooms();
@@ -301,7 +338,8 @@ async fn client(socket: WebSocket, hall: &Hall) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<String>(128);
     let mut code: Option<String> = None;
-    let mut account: Option<String> = None;
+    let mut account: Option<Identity> = None;
+    let _ = tx.try_send(json!({"t": "hello", "version": VERSION}).to_string());
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut heard = Instant::now();
     let (mut second, mut count) = (Instant::now(), 0);
@@ -320,7 +358,8 @@ async fn client(socket: WebSocket, hall: &Hall) {
                 heard = Instant::now();
                 if second.elapsed() > Duration::from_secs(1) { (second, count) = (Instant::now(), 0); }
                 count += 1;
-                if count > MAX_RATE { break }
+                // Too fast: stop listening for a while, which slows the sender down.
+                if count > MAX_RATE { tokio::time::sleep(Duration::from_secs(1).saturating_sub(second.elapsed())).await }
                 let text = match msg {
                     Message::Text(t) => t,
                     Message::Close(_) => break,
@@ -347,14 +386,15 @@ fn handle(
     hall: &Hall,
     conn: u64,
     code: &mut Option<String>,
-    account: &mut Option<String>,
+    account: &mut Option<Identity>,
     tx: &mpsc::Sender<String>,
     msg: FromClient,
 ) -> Result<(), &'static str> {
     let msg = match msg {
         FromClient::Auth { token } => {
             *account = hall.accounts.who(&token);
-            let _ = tx.try_send(json!({"t": "account", "name": account}).to_string());
+            let name = account.as_ref().map(|a| &a.name);
+            let _ = tx.try_send(json!({"t": "account", "name": name}).to_string());
             return Ok(());
         }
         // Signed in, you play under your own name. Guests can't borrow somebody else's.
@@ -366,6 +406,7 @@ fn handle(
         }
         other => other,
     };
+    let standing = Standing { member: account.is_some(), program: account.as_ref().is_some_and(|a| a.program) };
     let mut rooms = hall.rooms();
     // Taking a seat gives up any other one.
     if matches!(
@@ -389,7 +430,7 @@ fn handle(
                 fresh = random_code(4);
             }
             let mut room = Room::new(fresh.clone(), config);
-            room.join(conn, &name, account.is_some(), doctrine, tx.clone())?;
+            room.join(conn, &name, standing, doctrine, tx.clone())?;
             rooms.insert(fresh.clone(), room);
             *code = Some(fresh);
         }
@@ -398,7 +439,7 @@ fn handle(
             rooms.get_mut(&c).ok_or("There's no room with that code.")?.join(
                 conn,
                 &name,
-                account.is_some(),
+                standing,
                 doctrine,
                 tx.clone(),
             )?;
@@ -415,8 +456,8 @@ fn handle(
                 FromClient::Configure { config } => room.configure(conn, config),
                 FromClient::Bot { seat, doctrine } => room.set_bot(conn, seat, doctrine),
                 FromClient::Start => room.start(conn)?,
-                FromClient::Orders { turn, orders } => room.orders(conn, turn, &orders),
-                FromClient::Done { turn, hash, over, winner } => room.done(conn, turn, hash, over, winner),
+                FromClient::Orders { turn, orders } => room.orders(conn, turn, &orders)?,
+                FromClient::Done { turn } => room.done(conn, turn),
                 FromClient::Again => room.again(conn),
                 _ => {}
             }
@@ -425,9 +466,9 @@ fn handle(
     Ok(())
 }
 
-fn seat_name(hall: &Hall, account: &Option<String>, asked: String) -> Result<String, &'static str> {
-    if let Some(name) = account {
-        return Ok(name.clone());
+fn seat_name(hall: &Hall, account: &Option<Identity>, asked: String) -> Result<String, &'static str> {
+    if let Some(a) = account {
+        return Ok(a.name.clone());
     }
     let name = room::tidy_name(&asked);
     if hall.accounts.is_taken(&name) {

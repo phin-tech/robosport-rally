@@ -18,6 +18,8 @@ use std::{
 };
 
 const SESSION_DAYS: i64 = 180;
+const KEY_PREFIX: &str = "rally_";
+const MAX_KEYS: i64 = 10;
 const RESERVED: &[&str] = &["player", "guest", "admin", "server", "bot", "unnamed"];
 
 /// What went wrong, in words for the player.
@@ -36,6 +38,25 @@ impl From<rusqlite::Error> for Refused {
     }
 }
 
+/// Whoever a token or key belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Identity {
+    pub account: i64,
+    pub name: String,
+    /// They used an API key.
+    pub program: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Key {
+    pub id: i64,
+    pub label: String,
+    /// The first few characters, to tell keys apart.
+    pub starts: String,
+    pub created: i64,
+    pub last_used: Option<i64>,
+}
+
 pub struct Accounts {
     db: Mutex<Connection>,
 }
@@ -50,6 +71,12 @@ fn hash_password(password: &str) -> String {
 
 fn matches(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn digest(token: &str) -> Vec<u8> {
@@ -84,6 +111,15 @@ impl Accounts {
                  token BLOB PRIMARY KEY,
                  account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                  expires INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS api_keys (
+                 id INTEGER PRIMARY KEY,
+                 key BLOB NOT NULL UNIQUE,
+                 account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 label TEXT NOT NULL,
+                 starts TEXT NOT NULL,
+                 created INTEGER NOT NULL,
+                 last_used INTEGER
              );",
         )?;
         Ok(Accounts { db: Mutex::new(db) })
@@ -134,9 +170,7 @@ impl Accounts {
     }
 
     fn new_session(db: &Connection, account: i64) -> Result<String, Refused> {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = random_token();
         db.execute("DELETE FROM sessions WHERE expires < ?", [now()])?;
         db.execute(
             "INSERT INTO sessions (token, account, expires) VALUES (?, ?, ?)",
@@ -145,15 +179,53 @@ impl Accounts {
         Ok(token)
     }
 
-    /// Whose token this is, if it's still good.
-    pub fn who(&self, token: &str) -> Option<String> {
-        self.db()
-            .query_row(
-                "SELECT name FROM sessions JOIN accounts ON accounts.id = account WHERE token = ? AND expires > ?",
-                params![digest(token), now()],
-                |r| r.get(0),
-            )
-            .ok()
+    /// Whose session token or API key this is, if it's still good.
+    pub fn who(&self, token: &str) -> Option<Identity> {
+        let db = self.db();
+        let program = token.starts_with(KEY_PREFIX);
+        let sql = if program {
+            "UPDATE api_keys SET last_used = ?2 WHERE key = ?1 RETURNING account, (SELECT name FROM accounts WHERE id = account)"
+        } else {
+            "SELECT account, name FROM sessions JOIN accounts ON accounts.id = account WHERE token = ?1 AND expires > ?2"
+        };
+        db.query_row(sql, params![digest(token), now()], |r| {
+            Ok(Identity { account: r.get(0)?, name: r.get(1)?, program })
+        })
+        .ok()
+    }
+
+    /// The key itself is returned this once and can't be looked up again.
+    pub fn new_key(&self, account: i64, label: &str) -> Result<(Key, String), Refused> {
+        let label: String = label.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if label.is_empty() {
+            return Err(Refused::Invalid("Give the key a label, so you know which program uses it."));
+        }
+        let db = self.db();
+        let have: i64 = db.query_row("SELECT count(*) FROM api_keys WHERE account = ?", [account], |r| r.get(0))?;
+        if have >= MAX_KEYS {
+            return Err(Refused::Invalid("You have 10 keys already. Delete one first."));
+        }
+        let key = format!("{KEY_PREFIX}{}", random_token());
+        let (starts, created) = (key[..KEY_PREFIX.len() + 4].to_string(), now());
+        db.execute(
+            "INSERT INTO api_keys (key, account, label, starts, created) VALUES (?, ?, ?, ?, ?)",
+            params![digest(&key), account, label, starts, created],
+        )?;
+        Ok((Key { id: db.last_insert_rowid(), label, starts, created, last_used: None }, key))
+    }
+
+    pub fn keys(&self, account: i64) -> Result<Vec<Key>, Refused> {
+        let db = self.db();
+        let mut q =
+            db.prepare("SELECT id, label, starts, created, last_used FROM api_keys WHERE account = ? ORDER BY id")?;
+        let rows = q.query_map([account], |r| {
+            Ok(Key { id: r.get(0)?, label: r.get(1)?, starts: r.get(2)?, created: r.get(3)?, last_used: r.get(4)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_key(&self, account: i64, id: i64) -> Result<bool, Refused> {
+        Ok(self.db().execute("DELETE FROM api_keys WHERE id = ? AND account = ?", [id, account])? == 1)
     }
 
     pub fn sign_out(&self, token: &str) -> Result<(), Refused> {
@@ -171,7 +243,12 @@ impl Accounts {
         let hash = hash_password(password);
         let db = self.db();
         let changed = db.execute("UPDATE accounts SET password = ? WHERE name = ?", [&hash, name])?;
-        db.execute("DELETE FROM sessions WHERE account = (SELECT id FROM accounts WHERE name = ?)", [name])?;
+        for table in ["sessions", "api_keys"] {
+            db.execute(
+                &format!("DELETE FROM {table} WHERE account = (SELECT id FROM accounts WHERE name = ?)"),
+                [name],
+            )?;
+        }
         Ok(changed == 1)
     }
 }
@@ -214,7 +291,7 @@ mod tests {
     fn sign_up_in_and_out() {
         let a = fresh();
         let (name, token) = a.sign_up("Ann_1", "correct horse").unwrap();
-        assert_eq!((name.as_str(), a.who(&token).as_deref()), ("Ann_1", Some("Ann_1")));
+        assert_eq!((name.as_str(), a.who(&token).map(|w| w.name).as_deref()), ("Ann_1", Some("Ann_1")));
         assert_eq!(a.sign_up("ann_1", "another password"), Err(Refused::Taken), "case doesn't make a new name");
         assert_eq!(a.sign_in("Ann_1", "wrong horse"), Err(Refused::WrongPassword));
         assert_eq!(a.sign_in("Nobody", "nobody has this one"), Err(Refused::WrongPassword));
@@ -270,5 +347,28 @@ mod tests {
         assert!(l.allow("a") && l.allow("a") && !l.allow("a") && l.allow("b"));
         std::thread::sleep(Duration::from_millis(40));
         assert!(l.allow("a"));
+    }
+
+    #[test]
+    fn api_keys() {
+        let a = fresh();
+        let (_, session) = a.sign_up("Ann", "correct horse").unwrap();
+        let ann = a.who(&session).unwrap();
+        assert!(!ann.program);
+        let (key, secret) = a.new_key(ann.account, " My bot ").unwrap();
+        assert!(secret.starts_with(&key.starts) && secret.len() == 70 && key.label == "My bot");
+        assert_eq!(a.who(&secret), Some(Identity { program: true, ..ann.clone() }));
+        assert!(a.keys(ann.account).unwrap()[0].last_used.is_some());
+        let (_, other) = a.sign_up("Bob", "correct horse").unwrap();
+        let bob = a.who(&other).unwrap();
+        assert!(!a.delete_key(bob.account, key.id).unwrap(), "not Bob's to delete");
+        assert!(a.delete_key(ann.account, key.id).unwrap() && a.who(&secret).is_none());
+        assert!(a.new_key(ann.account, " ").is_err());
+        for i in 0..MAX_KEYS {
+            a.new_key(ann.account, &i.to_string()).unwrap();
+        }
+        assert!(a.new_key(ann.account, "one more").is_err());
+        a.reset_password("Ann", "battery staple").unwrap();
+        assert!(a.keys(ann.account).unwrap().is_empty());
     }
 }

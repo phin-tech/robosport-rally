@@ -26,6 +26,20 @@ static func sign_out(on: Node) -> void:
 		forget()
 		await _ask(on, HTTPClient.METHOD_DELETE, "/api/sessions", {}, token)
 
+## {keys: [...]} or {error}.
+static func keys(on: Node) -> Dictionary:
+	return _or_error(await _ask(on, HTTPClient.METHOD_GET, "/api/keys", {}, here().get("token", "")))
+
+## {key, ...} or {error}.
+static func new_key(on: Node, label: String) -> Dictionary:
+	return _or_error(await _ask(on, HTTPClient.METHOD_POST, "/api/keys", {"label": label}, here().get("token", "")))
+
+static func delete_key(on: Node, id: int) -> void:
+	await _ask(on, HTTPClient.METHOD_DELETE, "/api/keys/%d" % id, {}, here().get("token", ""))
+
+static func _or_error(r: Dictionary) -> Dictionary:
+	return r if not r.is_empty() else {"error": "Can't reach the server."}
+
 static func forget() -> void:
 	Settings.data.account = {}
 	Settings.save()
@@ -48,7 +62,7 @@ static func _ask(on: Node, method: int, path: String, body: Dictionary, token :=
 		headers.append("Authorization: Bearer " + token)
 	var base := Settings.server_url().trim_suffix("/ws").replace("ws://", "http://").replace("wss://", "https://")
 	var out := {}
-	if http.request(base + path, headers, method, JSON.stringify(body)) == OK:
+	if http.request(base + path, headers, method, "" if method == HTTPClient.METHOD_GET else JSON.stringify(body)) == OK:
 		var reply: Array = await http.request_completed
 		var data = JSON.parse_string(reply[3].get_string_from_utf8())
 		if data is Dictionary:

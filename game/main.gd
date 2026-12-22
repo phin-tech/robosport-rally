@@ -1,12 +1,14 @@
 extends Node
 ## Moves between the menu, setup, the online lobby, the AI Lab and matches.
 
+const API_DOCS := "https://github.com/phin-tech/robosport-rally/blob/main/docs/API.md"
+
 var view := BoardView.new()
 var layer := CanvasLayer.new()
 var net := Net.new()
 var screen: Control
 var backdrop: MatchScreen
-var local_setup := {"map": 0, "mode": 0, "turns": 12, "picks": [0, 2, 1, 1]} # 0 is a person, 1 empty, 2+ a doctrine
+var local_setup := {"map": 0, "mode": 0, "turns": 12, "clock": 0, "bank": 0, "picks": [0, 2, 1, 1]} # 0 is a person, 1 empty, 2+ a doctrine
 var room := {} # the last room message
 var rooms := []
 var net_status: Label
@@ -86,6 +88,7 @@ func help() -> void:
 		["Lock in", "When everyone is ready, all programs run together, register by register. Nobody can change anything."],
 		["Each register", "Dashes and cards move first, highest priority number first, shoving whoever is in the way. Then belts, then gears, then every weapon and wall laser fires at once. Last come repairs, checkpoints and salvage."],
 		["Mind the edges", "Pits and the edge of the board destroy robots. In Rally and Salvage they're rebuilt next turn. In Survival they aren't."],
+		["Time limits", "A match can limit each turn, your thinking for the whole match, or both. Out of time for a turn, what you have so far runs. Out for the match, your autopilot plays the rest."],
 		["Previews", "The path on the board shows your program if nobody else moves. They will."],
 		["Keys", "1 to 0 play cards, Q W E R play actions, Tab changes robot, Backspace undoes, Space locks in."],
 	]
@@ -121,6 +124,7 @@ func setup() -> void:
 		mode_blurb, seats,
 		Look.row([Look.label("Turns", 20, Look.MUTED), Look.options(["8", "12", "16", "20"], local_setup.turns / 4 - 2, func(k):
 			local_setup.turns = 8 + k * 4)]),
+		_limits(local_setup, func(k, v): local_setup[k] = v),
 		warn])
 	right.custom_minimum_size.x = 330
 	var left := Look.col([Look.options(Maps.LIST.map(func(m): return m.name), local_setup.map, func(k):
@@ -138,11 +142,33 @@ func setup() -> void:
 		if list.size() < 2:
 			warn.text = "You need at least two squads."
 			return
-		play_local({"map": local_setup.map, "mode": local_setup.mode, "turns": local_setup.turns}, list, setup)
+		play_local({"map": local_setup.map, "mode": local_setup.mode, "turns": local_setup.turns,
+			"clock": local_setup.clock, "bank": local_setup.bank}, list, setup)
 	_show("setup", Look.page(Look.col([
 		Look.label("Set up a match", 40, Look.TEXT, true),
 		Look.row([left, right], 26),
 		Look.row([Look.button("Start", go, true, 24), Look.button("Back", menu, false, 24)])], 14)))
+
+## The two time limits, which work together: whichever runs out first.
+func _limits(cfg: Dictionary, set_: Callable, locked := false) -> Control:
+	var rows := Look.col([], 6)
+	for l in [["clock", "Time per turn", [0, 5, 10, 20, 45, 90, 180]], ["bank", "Time for the match", [0, 60, 120, 300, 600, 1200]]]:
+		var values: Array = l[2]
+		var now := int(cfg[l[0]])
+		if not values.has(now): # programs can ask for any number
+			values.append(now)
+			values.sort()
+		var o := Look.options(values.map(_time), values.find(now), func(k): set_.call(l[0], values[k]))
+		o.disabled = locked
+		rows.add_child(Look.row([Look.grow(Look.label(l[1], 20, Look.MUTED)), o]))
+	return rows
+
+static func _time(secs: int) -> String:
+	if secs == 0:
+		return "No limit"
+	if secs % 60 == 0:
+		return "1 minute" if secs == 60 else "%d minutes" % (secs / 60)
+	return "%d seconds" % secs
 
 func play_local(config: Dictionary, seats: Array, back: Callable) -> void:
 	var s := Session.Local.new(config, seats)
@@ -178,7 +204,7 @@ func online() -> void:
 	var who: Control
 	if Account.signed_in():
 		var as_ := Look.label("Signed in as " + Account.player_name(), 22, Look.TEXT, true)
-		who = Look.row([Look.grow(as_), Look.button("Sign out", func():
+		who = Look.row([Look.grow(as_), Look.button("API keys", api_keys, false, 18), Look.button("Sign out", func():
 			await Account.sign_out(self)
 			net.close() # the connection was signed in too
 			online(), false, 18)])
@@ -195,7 +221,7 @@ func online() -> void:
 		Look.label("Play online", 40, Look.TEXT, true), net_status, who,
 		Look.row([Look.grow(code), Look.button("Join", func(): join.call(code.text))]),
 		Look.button("Create a room", func(): net.send({"t": "create", "name": Account.player_name(), "doctrine": Settings.autopilot(),
-			"config": {"map": 0, "mode": 0, "turns": 12, "clock": 90, "public": true}}), true, 24),
+			"config": {"map": 0, "mode": 0, "turns": 12, "clock": 90, "bank": 0, "public": true}}), true, 24),
 		Look.label("Open rooms", 22, Look.MUTED), list,
 		Look.row([Look.button("Refresh", func(): net.send({"t": "list"})), Look.button("Back", func():
 			net.close()
@@ -247,6 +273,51 @@ func account() -> void:
 	_show("account", Look.page(c))
 	(password if user.text != "" else user).grab_focus()
 
+## Keys let a program play as this account. docs/API.md is for whoever writes one.
+func api_keys() -> void:
+	net_status = Look.label("", 18, Look.SAFETY)
+	var list := Look.col([], 6)
+	var label := LineEdit.new()
+	label.placeholder_text = "What's it for?"
+	label.max_length = 40
+	var secret := LineEdit.new()
+	secret.editable = false
+	var fresh := Look.row([Look.grow(secret), Look.button("Copy", func(): DisplayServer.clipboard_set(secret.text), false, 18)])
+	fresh.visible = false
+	var refresh := func(again: Callable):
+		var r := await Account.keys(self)
+		if _shown != "api_keys":
+			return
+		Look.clear(list)
+		if r.has("error"):
+			net_status.text = r.error
+			return
+		if r.keys.is_empty():
+			list.add_child(Look.label("No keys yet.", 18, Look.MUTED))
+		for k in r.keys:
+			var used := "never used" if k.last_used == null else "last used " + Time.get_date_string_from_unix_time(int(k.last_used))
+			list.add_child(Look.row([Look.grow(Look.label("%s  %s…, %s" % [k.label, k.starts, used], 18)), Look.button("Delete", func():
+				await Account.delete_key(self, int(k.id))
+				again.call(again), false, 17)]))
+	var make := func():
+		var r := await Account.new_key(self, label.text)
+		if _shown != "api_keys":
+			return
+		net_status.text = r.get("error", "Copy this now. It won't be shown again.")
+		if r.has("key"):
+			secret.text = r.key
+			fresh.visible = true
+			label.text = ""
+			refresh.call(refresh)
+	var c := Look.col([
+		Look.label("API keys", 40, Look.TEXT, true),
+		Look.para("A key lets a program you write play online as you. Anyone who has it can do the same, so keep it to yourself.", 560, 18),
+		list, Look.row([Look.grow(label), Look.button("Make a key", make, true)]), net_status, fresh,
+		Look.row([Look.button("How to write a bot", func(): OS.shell_open(API_DOCS)), Look.button("Back", online)])], 12)
+	c.custom_minimum_size.x = 560
+	_show("api_keys", Look.page(c))
+	refresh.call(refresh)
+
 func _show_rooms() -> void:
 	var list: VBoxContainer = screen.get_meta("list")
 	Look.clear(list)
@@ -254,7 +325,12 @@ func _show_rooms() -> void:
 		list.add_child(Look.label("None right now. Create one and share its code.", 18, Look.MUTED))
 	for r in rooms.slice(0, 6):
 		var code: String = r.code
-		list.add_child(Look.button("%s: %s, %s on %s (%d free)" % [code, r.host, Sim.MODES[int(r.mode)].name, Maps.LIST[int(r.map)].name, int(r.free)],
+		var limits := ""
+		if int(r.clock) > 0:
+			limits += ", %s a turn" % _time(int(r.clock))
+		if int(r.bank) > 0:
+			limits += ", %s a match" % _time(int(r.bank))
+		list.add_child(Look.button("%s: %s, %s on %s%s (%d free)" % [code, r.host, Sim.MODES[int(r.mode)].name, Maps.LIST[int(r.map)].name, limits, int(r.free)],
 			func(): net.send({"t": "join", "code": code, "name": Account.player_name(), "doctrine": Settings.autopilot()}), false, 18))
 
 func _on_net(m: Dictionary) -> void:
@@ -282,7 +358,7 @@ func _on_net(m: Dictionary) -> void:
 				lobby()
 		"begin":
 			if _shown == "match" and _match != null and _match.session.online:
-				return # the match itself starts over from the history
+				return # the match itself picks up from the state
 			var s := Session.Online.new(net)
 			_match = MatchScreen.new(view, s)
 			_match.left.connect(func():
@@ -315,7 +391,7 @@ func lobby() -> void:
 		tag.custom_minimum_size.x = 80
 		var who: Control
 		if s.kind == "human":
-			who = Look.label(s.name + (" (you)" if i == you else "") + (", host" if s.host else "") + ("" if s.get("member", false) else ", guest"), 22)
+			who = Look.label(s.name + (" (you)" if i == you else "") + (", host" if s.host else "") + ("" if s.member else ", guest") + (", a program" if s.program else ""), 22)
 		elif host:
 			var names := ["Open"] + choices.map(func(d): return "Bot: " + d.name)
 			var now := 0
@@ -328,7 +404,6 @@ func lobby() -> void:
 		else:
 			who = Look.label("Open" if s.kind == "open" else "Bot: " + s.name, 22, Look.MUTED)
 		seats.add_child(Look.row([tag, Look.grow(who)]))
-	var clocks := [0, 45, 90, 180]
 	var public := CheckBox.new()
 	public.text = "List this room publicly"
 	public.button_pressed = cfg.public
@@ -337,8 +412,7 @@ func lobby() -> void:
 	var right := Look.col([
 		pick.call(Sim.MODES.map(func(m): return m.name), int(cfg.mode), func(k): send_cfg.call("mode", k)),
 		Look.para(Sim.MODES[int(cfg.mode)].blurb, 330, 18), seats,
-		pick.call(["No time limit", "45 seconds a turn", "90 seconds a turn", "3 minutes a turn"], maxi(0, clocks.find(int(cfg.clock))),
-			func(k): send_cfg.call("clock", clocks[k])),
+		_limits(cfg, send_cfg, not host),
 		public])
 	right.custom_minimum_size.x = 340
 	net_status = Look.label("" if host else "Waiting for the host to start.", 20, Look.SAFETY)
