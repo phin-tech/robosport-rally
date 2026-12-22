@@ -7,6 +7,9 @@
 
 .bench { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 1.4rem; align-items: start; }
 .code { display: flex; flex-direction: column; height: min(calc(100vh - 10.5rem), 62rem); min-height: 32rem; position: sticky; top: 1.5rem; }
+.code.full { position: fixed; inset: 0; z-index: 10; height: auto; min-height: 0; padding: .8rem; background: var(--floor); }
+.code.full .says { max-height: 6rem; overflow: auto; }
+body:has(.code.full) { overflow: hidden; }
 .file { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; background: var(--steel); color: #f3ede0; padding: .55rem .6rem; border-radius: 6px 6px 0 0; border-bottom: 1px solid #46565f; }
 .file b { font: 700 1.25rem var(--head); margin: 0 auto 0 .4rem; }
 .with { display: flex; }

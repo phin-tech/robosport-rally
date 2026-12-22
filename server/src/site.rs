@@ -62,9 +62,10 @@ pub fn routes() -> Router<Arc<Hall>> {
         .route("/docs/bold.ttf", file("font/ttf", include_bytes!("../../game/assets/fonts/BarlowCondensed-Bold.ttf")))
 }
 
+/// "private" keeps Cloudflare from storing these, and from replacing "no-cache" with hours of its own.
 /// Browsers ask each time whether their copy is still good, so a release never mixes old files with new.
 fn checked(kind: &'static str, body: &'static [u8], tag: &str, headers: &HeaderMap) -> Response {
-    let base = [(ETAG, tag), (CACHE_CONTROL, "no-cache")];
+    let base = [(ETAG, tag), (CACHE_CONTROL, "private, no-cache")];
     // Something in between may have marked the tag as weak, with a W/ before it.
     if headers.get(IF_NONE_MATCH).and_then(|t| t.to_str().ok()).is_some_and(|t| t.contains(tag)) {
         return (StatusCode::NOT_MODIFIED, base).into_response();

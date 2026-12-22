@@ -138,6 +138,24 @@ $("#convert").onclick = async () => {
   $("#saved").textContent = "Your blocks as Python. They're still under Blocks too, but changes here don't reach them.";
 };
 
+// --- Full screen ---
+
+const pane = $(".code");
+const isFull = () => pane.classList.contains("full");
+function full(on) {
+  pane.classList.toggle("full", on);
+  $("#full").textContent = on ? "Exit full screen" : "Full screen";
+  $("#try").hidden = !on;
+  // Nothing behind it should take the keyboard.
+  for (const e of document.querySelectorAll(".top, .bar, .trouble, .trial, .record")) e.inert = on;
+}
+$("#full").onclick = () => full(!isFull());
+$("#try").onclick = () => test(1);
+document.addEventListener("keydown", (e) => {
+  // In the editors, Escape has jobs of its own.
+  if (e.key === "Escape" && isFull() && !$("#login").open && !e.target.closest("#editor, #blocks")) full(false);
+});
+
 /** Python's error without the lines of ours that called `think`. */
 const tidy = (error) => error.trim()
   .replace(/^ *File "<python-input-\d+>"[^\n]*\n[^\n]*_rally_[^\n]*\n(?: *~+\n)?/gm, "")
@@ -192,9 +210,11 @@ function show(title, text) {
 
 const scores = (s) => s.join(" to ");
 
-function test(matches) {
-  const button = matches === 1 ? form.querySelector(".go") : $("#many");
-  return during(button, matches === 1 ? "Testing" : "Playing", outcome, async () => {
+async function test(matches) {
+  const button = matches > 1 ? $("#many") : isFull() ? $("#try") : form.querySelector(".go");
+  if (busy || !me) return during(button);
+  if (isFull()) $("#saved").textContent = "Playing a match.";
+  await during(button, matches === 1 ? "Testing" : "Playing", outcome, async () => {
     const { opponent, name } = rival();
     const ask = { code: source(), opponent, matches };
     if (form.mode.value) ask.mode = Number(form.mode.value);
@@ -237,6 +257,10 @@ function test(matches) {
     }
     if (failed) broke(r.problems[0].error);
   });
+  if (!isFull()) return;
+  const title = outcome.querySelector("strong")?.textContent; // the result itself is behind the editor
+  $("#saved").textContent = !title ? outcome.textContent
+    : `${title}. ${outcome.lastChild.textContent} ${output.hidden ? "Exit full screen to watch it." : "Exit full screen for the details."}`;
 }
 form.onsubmit = (e) => { e.preventDefault(); test(1); };
 $("#many").onclick = () => test(18);
