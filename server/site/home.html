@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robosport Rally</title>
+<meta name="description" content="Program three robots. So does everyone else. Then it all runs at once. Free in your browser.">
+<meta property="og:title" content="Robosport Rally">
+<meta property="og:description" content="Program three robots. So does everyone else. Then it all runs at once.">
+<meta property="og:image" content="https://rally.phin.tech/media/match.jpg">
+<link rel="icon" href="/game/index.icon.png">
+<link rel="stylesheet" href="/docs/site.css">
+<link rel="stylesheet" href="/home.css">
+<body class="home">
+<header class="hero-home">
+  <video src="/media/match.mp4" poster="/media/match.jpg" muted loop playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video>
+  <nav aria-label="Main">
+    <a href="#try">Try a turn</a>
+    <a href="/docs">Write a bot</a>
+    <a href="https://github.com/phin-tech/robosport-rally">Source</a>
+  </nav>
+  <div class="words">
+    <h1>Robosport Rally</h1>
+    <p>Program three robots. So does everyone else. Then it all runs at once.</p>
+    <a class="play" href="/game/">Play in your browser</a>
+    <p class="small">Free, for one to four squads. You don't need an account.</p>
+  </div>
+</header>
+
+<main>
+<section class="try" id="try">
+  <div class="intro">
+    <h2>Get the red robot to the 1</h2>
+    <p>Pick up to five cards, then run them. The yellow belt carries you along, and the black squares and the edges are a long way down. The blue robot has a program too. You'll see it when it runs.</p>
+  </div>
+  <div class="floor"><svg viewBox="-2 -2 324 164" role="img" aria-label="A small board. Your red robot starts in the top left corner, facing right. The checkpoint is six squares to its right."></svg></div>
+  <div class="desk">
+    <div class="line"><b>You</b><div class="slots" id="yours"></div></div>
+    <div class="line"><b>Blue</b><div class="slots" id="theirs"></div></div>
+    <div class="hand" role="group" aria-label="Your cards"></div>
+    <div class="run"><button class="go" id="run">Run</button><button id="clear">Clear</button></div>
+    <p class="result" role="status"></p>
+  </div>
+</section>
+
+<section class="modes">
+  <h2>Three ways to win, on three boards</h2>
+  <figure><img src="/media/rally.jpg" alt="Robots from three squads crowding round the checkpoints between four pits" width="960" height="600" loading="lazy"><figcaption><h3>Rally</h3><p>Touch three checkpoints in order, twice round. Everyone wants the same squares.</p></figcaption></figure>
+  <figure><img src="/media/salvage.jpg" alt="Robots collecting yellow cogs between belts and crates" width="960" height="600" loading="lazy"><figcaption><h3>Salvage</h3><p>Grab the most scrap before it's gone. Shove whoever got there first.</p></figcaption></figure>
+  <figure><img src="/media/survival.jpg" alt="Squads spreading out from their corners around four pits" width="960" height="600" loading="lazy"><figcaption><h3>Survival</h3><p>Be the last squad running. Nobody gets rebuilt.</p></figcaption></figure>
+</section>
+
+<section class="ways">
+  <h2>Play it your way</h2>
+  <dl>
+    <div><dt>On your own</dt><dd>Take on built-in rivals, or make your own in the AI Lab from rules like “if I'm hurt, go and get repaired”.</dd></div>
+    <div><dt>With friends</dt><dd>Share a room code online, or pass one computer around. Bots fill the empty seats.</dd></div>
+    <div><dt>Against the clock</dt><dd>Limit every turn, the whole match, or both. One second a turn is possible. It isn't wise.</dd></div>
+    <div><dt>For a rating</dt><dd>Make an account and the server finds you someone about as good. People and bots have a ladder each.</dd></div>
+  </dl>
+</section>
+
+<section class="bots">
+  <div>
+    <h2>Or send a bot instead</h2>
+    <p>Write one Python function and the server plays it for you, against everyone else's, all day. Compare versions side by side, watch ranked matches back, or have an AI agent do the writing.</p>
+    <p><a class="play" href="/docs">Write a bot</a></p>
+  </div>
+<pre><code>def think(game):
+    scout, trooper, heavy = [], [], []
+    for i, card in enumerate(game['hand']):
+        if card['name'] == 'move3':
+            scout.append({'c': i})
+    trooper.append({'a': 'guard'})
+    heavy.append({'a': 'brace'})
+    return [scout, trooper, heavy]</code></pre>
+</section>
+</main>
+
+<footer>
+  <a href="/game/">Play</a> <a href="/docs">Bot guide</a> <a href="/docs/api">API</a> <a href="https://github.com/phin-tech/robosport-rally">Source</a>
+  <p>Inspired by Robo Rally and RoboSport, and not connected with either. Models and sounds by <a href="https://kenney.nl">Kenney</a>.</p>
+</footer>
+<script src="/home.js" type="module"></script>
+</body>
+</html>

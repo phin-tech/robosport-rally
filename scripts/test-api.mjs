@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { turn as puzzle } from "../server/site/turn.js";
 
 const server = process.argv[2];
 const call = async (method, path, token, body) => {
@@ -87,6 +88,12 @@ assert.equal(turn.hand.length, 10);
 await got("finished");
 assert.equal(seen.filter((m) => m.t === "turn").at(-1).bank_ms < 9000, true);
 ws.close();
+
+// The front page's little puzzle: the obvious plan fails, and there are ways round it.
+const ends = (cards) => [...puzzle(cards)].at(-1).what;
+assert.equal(ends(["Move 3", "Move 2"]), "fell");
+assert.equal([...puzzle(["Move 3", "Move 2"], [])].at(-1).what, "won", "it would work without the rival");
+assert.equal(ends(["Move 3", "Move 1", "Move 1"]), "won");
 
 // Hosted: the server runs the bot.
 const python = readFileSync("examples/bot.py", "utf8");
@@ -173,7 +180,7 @@ const [, replay] = await call("GET", `/api/matches/${latest.id}`);
 assert.deepEqual(replay.players, latest.players);
 assert.ok(replay.turns.length > 2 && replay.turns[0].events.length > 5 && replay.board.length === 11);
 assert.equal(replay.start.robots.length, 6);
-for (const page of ["/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
+for (const page of ["/", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
   assert.equal((await fetch(server + page)).status, 200, page);
 }
 let broken; // noted just after the result is

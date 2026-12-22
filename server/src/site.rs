@@ -1,10 +1,14 @@
-//! The documentation: a guide to bots written for the web, and docs/API.md as a page beside it.
+//! The web pages around the game: a front page, and the documentation. That's a guide to bots written for the
+//! web, and docs/API.md as a page beside it.
 
 use crate::Hall;
 use axum::{
     Router,
-    http::header::CONTENT_TYPE,
-    response::{Html, IntoResponse},
+    http::{
+        HeaderMap, StatusCode,
+        header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, RANGE},
+    },
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
@@ -17,7 +21,21 @@ static REFERENCE: LazyLock<String> = LazyLock::new(reference);
 pub fn routes() -> Router<Arc<Hall>> {
     let file = |kind: &'static str, body: &'static [u8]| get(move || async move { ([(CONTENT_TYPE, kind)], body) });
     let markdown = || async { ([(CONTENT_TYPE, "text/markdown; charset=utf-8")], API).into_response() };
+    let media = |kind: &'static str, body: &'static [u8]| {
+        get(move |headers: HeaderMap| async move { ranged(kind, body, &headers) })
+    };
     Router::new()
+        .route("/", get(|| async { Html(include_str!("../site/home.html")) }))
+        // The game's own files are named relative to this folder, so it needs the slash.
+        .route("/game", get(|| async { Redirect::permanent("/game/") }))
+        .route("/home.css", file("text/css", include_bytes!("../site/home.css")))
+        .route("/home.js", file("text/javascript", include_bytes!("../site/home.js")))
+        .route("/turn.js", file("text/javascript", include_bytes!("../site/turn.js")))
+        .route("/media/match.mp4", media("video/mp4", include_bytes!("../site/media/match.mp4")))
+        .route("/media/match.jpg", media("image/jpeg", include_bytes!("../site/media/match.jpg")))
+        .route("/media/rally.jpg", media("image/jpeg", include_bytes!("../site/media/rally.jpg")))
+        .route("/media/salvage.jpg", media("image/jpeg", include_bytes!("../site/media/salvage.jpg")))
+        .route("/media/survival.jpg", media("image/jpeg", include_bytes!("../site/media/survival.jpg")))
         .route("/docs", get(|| async { Html(include_str!("../site/guide.html")) }))
         .route("/docs/api", get(|| async { Html(REFERENCE.as_str()) }))
         .route("/docs/api.md", get(markdown))
@@ -25,6 +43,35 @@ pub fn routes() -> Router<Arc<Hall>> {
         .route("/docs/viewer.js", file("text/javascript", include_bytes!("../site/viewer.js")))
         .route("/docs/sample.json", file("application/json", include_bytes!("../site/sample.json")))
         .route("/docs/bold.ttf", file("font/ttf", include_bytes!("../../game/assets/fonts/BarlowCondensed-Bold.ttf")))
+}
+
+/// Safari only plays video from a server that can send part of a file.
+fn ranged(kind: &'static str, body: &'static [u8], headers: &HeaderMap) -> Response {
+    let base = [(CONTENT_TYPE, kind), (CACHE_CONTROL, "public, max-age=86400"), (ACCEPT_RANGES, "bytes")];
+    let Some(asked) = headers.get(RANGE).and_then(|r| r.to_str().ok()?.strip_prefix("bytes=")) else {
+        return (base, body).into_response();
+    };
+    match part(asked, body.len()) {
+        Some((from, to)) => {
+            let range = format!("bytes {from}-{to}/{}", body.len());
+            (StatusCode::PARTIAL_CONTENT, base, [(CONTENT_RANGE, range)], &body[from..=to]).into_response()
+        }
+        None => {
+            (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{}", body.len()))]).into_response()
+        }
+    }
+}
+
+/// "0-99", "100-" or "-100" of a file, as its first and last byte.
+fn part(asked: &str, size: usize) -> Option<(usize, usize)> {
+    let (from, to) = asked.split_once('-')?;
+    let (from, to) = match (from.parse::<usize>(), to.parse::<usize>()) {
+        (Ok(from), Ok(to)) => (from, to.min(size - 1)),
+        (Ok(from), Err(_)) if to.is_empty() => (from, size - 1),
+        (Err(_), Ok(last)) if from.is_empty() && last > 0 => (size.saturating_sub(last), size - 1),
+        _ => return None,
+    };
+    (from <= to).then_some((from, to))
 }
 
 fn reference() -> String {
@@ -71,6 +118,17 @@ fn slug(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_files() {
+        assert_eq!(part("0-1", 10), Some((0, 1)));
+        assert_eq!(part("4-", 10), Some((4, 9)));
+        assert_eq!(part("-3", 10), Some((7, 9)));
+        assert_eq!(part("0-999", 10), Some((0, 9)));
+        for bad in ["10-", "5-2", "-0", "-", "x-1", "0-1,4-5"] {
+            assert_eq!(part(bad, 10), None, "{bad}");
+        }
+    }
 
     #[test]
     fn every_link_inside_the_docs_goes_somewhere() {

@@ -21,7 +21,7 @@ rules out to know the result.
    node examples/bot.mjs join WXYZ     # in another terminal, or on another machine
    ```
 
-3. To play against it yourself, open <https://rally.phin.tech> and join with the room code.
+3. To play against it yourself, open <https://rally.phin.tech/game/> and join with the room code.
 4. Change `think()` in the example.
 5. When it's good enough, enter it for the [ladder](#ranked-matches): `node examples/bot.mjs ranked`
 

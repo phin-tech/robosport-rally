@@ -6,7 +6,7 @@ else programs theirs, and then it all runs at once.
 - From Robo Rally: a dealt hand of move cards, five registers, priorities, shoving, belts, gears, pits, wall lasers and checkpoints.
 - From RoboSport: squads with different robots, weapons, guarding a line of fire, lobbed shells, and replaying the turn.
 
-Play with `just play`, or in a browser at <https://rally.phin.tech>. One to four squads, any mix of
+Play with `just play`, or in a browser at <https://rally.phin.tech/game/>. One to four squads, any mix of
 people and bots, on one machine or online.
 
 ## Programming the AI
@@ -57,7 +57,7 @@ On Kubernetes, set `RALLY_SANDBOX_POOL=NAMESPACE/NAME` instead, and each bot get
 after the match. It uses a `SandboxWarmPool` from [Agent Sandbox](https://agent-sandbox.sigs.k8s.io), which can run them
 under gVisor. The server's service account needs to create, get and delete `sandboxclaims` in that namespace.
 
-The guide at `/docs` is in `server/site/`, and `/docs/api` is made from [docs/API.md](docs/API.md).
+The front page and the guide at `/docs` are in `server/site/`, and `/docs/api` is made from [docs/API.md](docs/API.md).
 
 ## Ranked matches
 

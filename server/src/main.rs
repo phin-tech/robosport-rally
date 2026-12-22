@@ -186,11 +186,11 @@ async fn main() {
         .merge(site::routes())
         .layer(DefaultBodyLimit::max(4096));
     if let Ok(dir) = std::env::var("RALLY_WEB_DIR") {
-        app = app.fallback_service(ServeDir::new(dir).precompressed_gzip());
+        app = app.nest_service("/game/", ServeDir::new(dir).precompressed_gzip());
     }
     // Browsers must check for a new build each time, or they mix files from two versions.
     let app = app
-        .layer(SetResponseHeaderLayer::overriding(CACHE_CONTROL, HeaderValue::from_static("no-cache")))
+        .layer(SetResponseHeaderLayer::if_not_present(CACHE_CONTROL, HeaderValue::from_static("no-cache")))
         .with_state(hall);
     let addr = std::env::var("RALLY_ADDR").unwrap_or_else(|_| "0.0.0.0:8788".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| panic!("can't listen on {addr}: {e}"));
