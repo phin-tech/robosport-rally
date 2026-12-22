@@ -175,17 +175,26 @@ func online() -> void:
 	name_.text_changed.connect(func(t):
 		Settings.data.name = t
 		Settings.save())
+	var who: Control
+	if Account.signed_in():
+		var as_ := Look.label("Signed in as " + Account.player_name(), 22, Look.TEXT, true)
+		who = Look.row([Look.grow(as_), Look.button("Sign out", func():
+			await Account.sign_out(self)
+			net.close() # the connection was signed in too
+			online(), false, 18)])
+	else:
+		who = Look.row([Look.grow(name_), Look.button("Sign in", account, false, 18)])
 	var code := LineEdit.new()
 	code.placeholder_text = "Room code"
 	code.max_length = 4
-	var join := func(c: String): net.send({"t": "join", "code": c, "name": Settings.data.name, "doctrine": Settings.autopilot()})
+	var join := func(c: String): net.send({"t": "join", "code": c, "name": Account.player_name(), "doctrine": Settings.autopilot()})
 	code.text_submitted.connect(join)
 	var list := Look.col([], 6)
 	list.name = "Rooms"
 	var c := Look.col([
-		Look.label("Play online", 40, Look.TEXT, true), net_status, name_,
+		Look.label("Play online", 40, Look.TEXT, true), net_status, who,
 		Look.row([Look.grow(code), Look.button("Join", func(): join.call(code.text))]),
-		Look.button("Create a room", func(): net.send({"t": "create", "name": Settings.data.name, "doctrine": Settings.autopilot(),
+		Look.button("Create a room", func(): net.send({"t": "create", "name": Account.player_name(), "doctrine": Settings.autopilot(),
 			"config": {"map": 0, "mode": 0, "turns": 12, "clock": 90, "public": true}}), true, 24),
 		Look.label("Open rooms", 22, Look.MUTED), list,
 		Look.row([Look.button("Refresh", func(): net.send({"t": "list"})), Look.button("Back", func():
@@ -201,6 +210,43 @@ func online() -> void:
 	_show_rooms()
 	net.send({"t": "list"})
 
+## One form for both, since they ask for the same two things.
+func account() -> void:
+	net_status = Look.label("", 20, Look.SAFETY)
+	var user := LineEdit.new()
+	user.placeholder_text = "Username"
+	user.max_length = 16
+	user.text = Settings.data.name
+	var password := LineEdit.new()
+	password.placeholder_text = "Password"
+	password.secret = true
+	password.max_length = 200
+	var buttons := []
+	var enter := func(how: Callable):
+		for b in buttons:
+			b.disabled = true
+		net_status.text = "One moment…"
+		var problem: String = await how.call(self, user.text, password.text)
+		if _shown != "account":
+			return
+		if problem == "":
+			net.close() # connect again as this account
+			online()
+			return
+		net_status.text = problem
+		for b in buttons:
+			b.disabled = false
+	buttons.append(Look.button("Sign in", func(): enter.call(Account.sign_in), true, 24))
+	buttons.append(Look.button("Create account", func(): enter.call(Account.sign_up), false, 24))
+	password.text_submitted.connect(func(_t): enter.call(Account.sign_in))
+	var c := Look.col([
+		Look.label("Your account", 40, Look.TEXT, true),
+		Look.para("An account keeps your name yours. There's no email, so a lost password can't be sent to you.", 460, 18),
+		user, password, net_status, Look.row(buttons), Look.button("Back", online)], 12)
+	c.custom_minimum_size.x = 460
+	_show("account", Look.page(c))
+	(password if user.text != "" else user).grab_focus()
+
 func _show_rooms() -> void:
 	var list: VBoxContainer = screen.get_meta("list")
 	Look.clear(list)
@@ -209,7 +255,7 @@ func _show_rooms() -> void:
 	for r in rooms.slice(0, 6):
 		var code: String = r.code
 		list.add_child(Look.button("%s: %s, %s on %s (%d free)" % [code, r.host, Sim.MODES[int(r.mode)].name, Maps.LIST[int(r.map)].name, int(r.free)],
-			func(): net.send({"t": "join", "code": code, "name": Settings.data.name, "doctrine": Settings.autopilot()}), false, 18))
+			func(): net.send({"t": "join", "code": code, "name": Account.player_name(), "doctrine": Settings.autopilot()}), false, 18))
 
 func _on_net(m: Dictionary) -> void:
 	match m.t:
@@ -226,6 +272,10 @@ func _on_net(m: Dictionary) -> void:
 				Settings.data.seat = {}
 				Settings.save()
 			_on_status(m.msg)
+		"account":
+			if m.name == null and _shown == "online":
+				online()
+				_on_status("You've been signed out. Sign in again to use your account.")
 		"room":
 			room = m
 			if m.lobby:
@@ -265,7 +315,7 @@ func lobby() -> void:
 		tag.custom_minimum_size.x = 80
 		var who: Control
 		if s.kind == "human":
-			who = Look.label(s.name + (" (you)" if i == you else "") + (", host" if s.host else ""), 22)
+			who = Look.label(s.name + (" (you)" if i == you else "") + (", host" if s.host else "") + ("" if s.get("member", false) else ", guest"), 22)
 		elif host:
 			var names := ["Open"] + choices.map(func(d): return "Bot: " + d.name)
 			var now := 0

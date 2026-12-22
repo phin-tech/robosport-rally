@@ -32,6 +32,13 @@ all are in, then sends the same orders to every client, and each client works ou
 - Clients send a fingerprint of the board after each turn, and the server warns the room if they differ.
 - A rules change means everyone in a match needs the same version of the game.
 
+## Accounts
+
+Playing doesn't need an account; having one keeps your name yours. They're a username and a password,
+in a SQLite file in the server's `RALLY_DATA_DIR`. The HTTP calls are listed at the top of
+`server/src/main.rs`, and a program can use the same ones. There's no email, so whoever runs the
+server resets lost passwords with `rally-server set-password NAME`.
+
 ## Working on it
 
 `just test` runs everything, including a whole online match. `just serve` and `just play-local` run it

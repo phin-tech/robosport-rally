@@ -90,6 +90,8 @@ func _process(dt: float) -> void:
 				_open = true
 				_tries = 0
 				status.emit("")
+				if Account.signed_in(): # before anything that takes a seat
+					send({"t": "auth", "token": Account.here().token})
 				if in_room:
 					send({"t": "rejoin", "code": Settings.data.seat.code, "token": Settings.data.seat.token})
 				for m in _waiting:
@@ -102,6 +104,8 @@ func _process(dt: float) -> void:
 						in_room = true
 						Settings.data.seat = {"code": m.code, "token": m.token}
 						Settings.save()
+					elif m.t == "account" and m.name == null and Account.signed_in():
+						Account.forget() # signed out from somewhere else, or expired
 					message.emit(m)
 		WebSocketPeer.STATE_CLOSED:
 			_lost()

@@ -43,6 +43,8 @@ impl Config {
 pub struct Human {
     pub conn: u64,
     pub token: String,
+    /// Signed in, so the name is really theirs.
+    member: bool,
     tx: Option<Sender<String>>,
     dropped: Option<Instant>,
     orders: Option<Value>,
@@ -185,13 +187,18 @@ impl Room {
             .map(|s| match &s.who {
                 Sitter::Open => json!({"kind": "open"}),
                 Sitter::Bot => json!({"kind": "bot", "name": s.name, "doctrine": s.doctrine}),
-                Sitter::Human(h) => json!({"kind": "human", "name": s.name, "online": h.tx.is_some(),
-                    "host": h.token == self.host, "locked": h.orders.is_some()}),
+                Sitter::Human(h) => {
+                    json!({"kind": "human", "name": s.name, "online": h.tx.is_some(), "member": h.member,
+                    "host": h.token == self.host, "locked": h.orders.is_some()})
+                }
             })
             .collect();
         for i in 0..self.seats.len() {
-            self.send(i, &json!({"t": "room", "code": self.code, "config": self.config, "seats": seats,
-                "you": i, "lobby": self.phase == Phase::Lobby}));
+            self.send(
+                i,
+                &json!({"t": "room", "code": self.code, "config": self.config, "seats": seats,
+                "you": i, "lobby": self.phase == Phase::Lobby}),
+            );
         }
     }
 
@@ -205,7 +212,14 @@ impl Room {
 
     // --- Coming and going ---
 
-    pub fn join(&mut self, conn: u64, name: &str, doctrine: Value, tx: Sender<String>) -> Result<(), &'static str> {
+    pub fn join(
+        &mut self,
+        conn: u64,
+        name: &str,
+        member: bool,
+        doctrine: Value,
+        tx: Sender<String>,
+    ) -> Result<(), &'static str> {
         if self.phase != Phase::Lobby {
             return Err("That match has already started.");
         }
@@ -217,7 +231,15 @@ impl Room {
         self.seats[seat] = Seat {
             name: tidy_name(name),
             doctrine: tidy_doctrine(doctrine),
-            who: Sitter::Human(Human { conn, token: token.clone(), tx: Some(tx), dropped: None, orders: None, done: None }),
+            who: Sitter::Human(Human {
+                conn,
+                token: token.clone(),
+                member,
+                tx: Some(tx),
+                dropped: None,
+                orders: None,
+                done: None,
+            }),
         };
         self.empty_since = None;
         self.send(seat, &json!({"t": "joined", "code": self.code, "token": token}));
@@ -251,7 +273,9 @@ impl Room {
 
     /// `quit` is leaving on purpose. A dropped connection keeps its seat once the match is on.
     pub fn leave(&mut self, conn: u64, quit: bool) {
-        let Some(seat) = self.seat_of(conn) else { return };
+        let Some(seat) = self.seat_of(conn) else {
+            return;
+        };
         let was_host = self.is_host(conn);
         if self.phase == Phase::Lobby {
             self.seats[seat] = Seat::open();
@@ -278,7 +302,9 @@ impl Room {
     }
 
     pub fn is_stale(&self) -> bool {
-        let Some(since) = self.empty_since else { return false };
+        let Some(since) = self.empty_since else {
+            return false;
+        };
         matches!(self.phase, Phase::Lobby | Phase::Finished)
             || !self.seats.iter().any(|s| s.human().is_some())
             || since.elapsed() > ABANDONED
@@ -352,8 +378,11 @@ impl Room {
             .iter()
             .map(|s| json!({"name": s.name, "bot": s.human().is_none(), "doctrine": s.doctrine}))
             .collect();
-        self.send(seat, &json!({"t": "begin", "config": self.config, "seats": seats, "you": seat,
-            "history": self.history}));
+        self.send(
+            seat,
+            &json!({"t": "begin", "config": self.config, "seats": seats, "you": seat,
+            "history": self.history}),
+        );
     }
 
     fn send_turn(&self, seat: usize, locked: bool) {
@@ -361,8 +390,11 @@ impl Room {
             Phase::Programming { deadline: Some(d) } => d.saturating_duration_since(Instant::now()).as_secs() as i64,
             _ => -1,
         };
-        self.send(seat, &json!({"t": "turn", "turn": self.turn, "hand_seed": self.hand_seeds[seat], "left": left,
-            "locked": locked}));
+        self.send(
+            seat,
+            &json!({"t": "turn", "turn": self.turn, "hand_seed": self.hand_seeds[seat], "left": left,
+            "locked": locked}),
+        );
     }
 
     fn next_turn(&mut self) {
@@ -381,7 +413,9 @@ impl Room {
     }
 
     pub fn orders(&mut self, conn: u64, turn: u32, orders: &Value) {
-        let Some(seat) = self.seat_of(conn) else { return };
+        let Some(seat) = self.seat_of(conn) else {
+            return;
+        };
         if !matches!(self.phase, Phase::Programming { .. }) || turn != self.turn {
             return;
         }
@@ -393,7 +427,9 @@ impl Room {
     }
 
     pub fn done(&mut self, conn: u64, turn: u32, hash: String, over: bool, winner: i64) {
-        let Some(seat) = self.seat_of(conn) else { return };
+        let Some(seat) = self.seat_of(conn) else {
+            return;
+        };
         if !matches!(self.phase, Phase::Playback { .. }) || turn != self.turn || hash.len() > 64 {
             return;
         }
@@ -414,10 +450,9 @@ impl Room {
                     self.reveal();
                 }
             }
-            Phase::Playback { since }
-                if (here().all(|h| h.done.is_some()) || since.elapsed() > PLAYBACK_LIMIT) => {
-                    self.settle();
-                }
+            Phase::Playback { since } if (here().all(|h| h.done.is_some()) || since.elapsed() > PLAYBACK_LIMIT) => {
+                self.settle();
+            }
             _ => {}
         }
     }
@@ -476,8 +511,8 @@ mod tests {
         let mut r = Room::new("TEST".into(), config(0));
         let (a, ra) = channel(64);
         let (b, rb) = channel(64);
-        r.join(1, "Ann", Value::Null, a).unwrap();
-        r.join(2, "Bob", Value::Null, b).unwrap();
+        r.join(1, "Ann", false, Value::Null, a).unwrap();
+        r.join(2, "Bob", false, Value::Null, b).unwrap();
         (r, ra, rb)
     }
 
@@ -573,7 +608,7 @@ mod tests {
     fn needs_two_squads() {
         let mut r = Room::new("TEST".into(), config(0));
         let (a, _ra) = channel(64);
-        r.join(1, "\u{7}  ", Value::Null, a).unwrap();
+        r.join(1, "\u{7}  ", false, Value::Null, a).unwrap();
         assert_eq!(r.seats[0].name, "Player");
         assert!(r.start(1).is_err());
     }

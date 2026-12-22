@@ -6,7 +6,7 @@ play:
 
 # Run the match server on this machine. Play on it with `just play-local`
 serve:
-    cargo run --release --manifest-path server/Cargo.toml
+    RALLY_DATA_DIR=server/data cargo run --release --manifest-path server/Cargo.toml
 
 # Play against the server from `just serve`
 play-local:

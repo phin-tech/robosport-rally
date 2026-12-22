@@ -35,9 +35,10 @@ COPY server .
 RUN cargo build --release --locked
 
 FROM debian:trixie-slim
+RUN install -d -o 10001 -m 700 /data
 COPY --from=server /src/server/target/release/rally-server /usr/local/bin/
 COPY --from=web /src/build/web /app/web
-ENV RALLY_ADDR=0.0.0.0:8788 RALLY_WEB_DIR=/app/web
+ENV RALLY_ADDR=0.0.0.0:8788 RALLY_WEB_DIR=/app/web RALLY_DATA_DIR=/data
 USER 10001
 EXPOSE 8788
 CMD ["rally-server"]
