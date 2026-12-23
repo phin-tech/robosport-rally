@@ -10,6 +10,7 @@
 <body class="workshop">
 <header class="top">
   <a class="name" href="/">Robosport Rally</a>
+  <a href="/puzzles">Puzzles</a>
   <a href="/bots" aria-current="page">Your bot</a>
   <a href="/docs">Bot guide</a>
   <a href="/docs/api">API reference</a>
@@ -18,7 +19,7 @@
 <main>
   <div class="bar">
     <h1 id="title">Your bot</h1>
-    <p id="standing">Write it, test it, publish it. The server plays it for you.</p>
+    <p id="standing">Write it and test it here. Sign in to publish it, and the server plays it for you.</p>
     <button id="rank" class="go" hidden></button>
     <button id="account">Sign in</button>
   </div>
@@ -51,7 +52,7 @@
         <label>Board <select name="map"><option value="">Any</option><option value="0">Assembly Line</option><option value="1">Crossfire</option><option value="2">The Carousel</option></select></label>
         <div><button class="go" title="Ctrl or Cmd with Enter">Test</button><button type="button" id="many">Play 18 matches</button></div>
       </form>
-      <div class="says" id="outcome" role="status">Test plays one match and shows it here. It doesn't count for anything.</div>
+      <div class="says" id="outcome" role="status">Test plays one match in your browser and shows it here. You don't need an account for that.</div>
       <pre id="output" hidden tabindex="0"></pre>
       <div class="viewer" id="viewer" hidden>
         <svg viewBox="0 0 600 440" role="img" aria-label="The board during the match"></svg>
@@ -92,8 +93,8 @@
 
 <dialog id="login" aria-labelledby="login-title">
   <form>
-    <h2 id="login-title">Sign in to run your bot</h2>
-    <p>It's the same account as in the game. Your bot plays under its name.</p>
+    <h2 id="login-title">Sign in to publish</h2>
+    <p>The server keeps your bot and plays it for you, under your account's name. It's the same account as in the game.</p>
     <label>Name <input name="name" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
     <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
     <p class="wrong" role="alert"></p>

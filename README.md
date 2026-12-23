@@ -24,6 +24,7 @@ cards. A doctrine can be an opponent, your autopilot for a turn, or your stand-i
 | `game/net/` | Where orders come from: this machine, or the server |
 | `game/view/`, `game/ui/` | The 3D board that acts out events, and the screens |
 | `server/` | The match server and referee, in Rust |
+| `engine/` | The server's rules and AI, compiled to WebAssembly for the web pages |
 | `sandbox/` | Runs hosted bots, in Rust on [Monty](https://github.com/pydantic/monty) |
 
 The server is the referee. It deals each squad a secret hand, holds everyone's orders until all are in,
@@ -35,6 +36,18 @@ whole games and checks that the server plays every one of them the same, event f
 side fails until the other matches. `server/tests/recording.jsonl` is a small recording for plain `cargo test`;
 after a rules change, remake it with
 `godot --headless --path game -s tests/record.gd -- $PWD/server/tests/recording.jsonl`.
+
+## Puzzles, and the rules in the browser
+
+`/puzzles` has one-turn puzzles and a builder for making more. A puzzle somebody makes is stored entirely in its link, so
+there's no account and nothing is kept on the server.
+
+The page plays them with the server's own Rust, compiled to WebAssembly by `scripts/build-engine.sh`. After changing
+`sim.rs` or `planner.rs`, run that and commit the result; `just test` fails until you do. `/bots` uses the same engine to
+test Python bots in the browser, with [Monty's browser build](https://www.npmjs.com/package/@pydantic/monty). The server
+needs `RALLY_PYTHON_DIR` for that, filled by `scripts/get-monty-web.sh`.
+
+The puzzles that come with it are in `server/site/set.js`. `scripts/test-engine.mjs` solves each one to check its `par`.
 
 ## Bots of your own
 

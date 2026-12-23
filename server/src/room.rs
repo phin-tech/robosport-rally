@@ -7,7 +7,7 @@
 use crate::{
     accounts::RankedMatch,
     ladder, planner,
-    sim::{self, Card, Orders, Sim},
+    sim::{self, Card, Orders, Sim, hand_json, reveal_json},
 };
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -160,17 +160,6 @@ pub fn tidy_name(name: &str) -> String {
 /// The planner skips any rule it doesn't know. Here a doctrine only has to be small and an object.
 fn tidy_doctrine(d: Value) -> Value {
     if d.is_object() && d.to_string().len() <= 2048 { d } else { Value::Null }
-}
-
-/// A hand as it's sent out, with each card's name to save looking it up.
-pub fn hand_json(hand: &[Card]) -> Value {
-    hand.iter().map(|c| json!({"type": c.kind, "pri": c.pri, "name": sim::CARDS[c.kind].name})).collect()
-}
-
-/// Everything about a turn that has been played.
-pub fn reveal_json(turn: u32, orders: &[Orders], hands: &[Vec<Card>], events: &[Value], sim: &Sim) -> Value {
-    let hands: Vec<Value> = hands.iter().map(|h| hand_json(h)).collect();
-    json!({"turn": turn, "orders": orders, "hands": hands, "events": events, "state": sim.state()})
 }
 
 /// Who is taking the seat, as far as the server knows.

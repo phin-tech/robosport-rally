@@ -8,6 +8,7 @@
 //! RALLY_SANDBOX  address of the sandbox that runs hosted bots (optional)
 //! RALLY_SANDBOX_POOL  or NAMESPACE/NAME of a pool of them, on Kubernetes (optional)
 //! RALLY_WEB_DIR  folder with the exported web build (optional)
+//! RALLY_PYTHON_DIR  folder with Monty for browsers, from scripts/get-monty-web.sh, to test bots in them (optional)
 
 mod accounts;
 mod hosted;
@@ -187,6 +188,9 @@ async fn main() {
         .layer(DefaultBodyLimit::max(4096));
     if let Ok(dir) = std::env::var("RALLY_WEB_DIR") {
         app = app.nest_service("/game/", ServeDir::new(dir).precompressed_gzip());
+    }
+    if let Ok(dir) = std::env::var("RALLY_PYTHON_DIR") {
+        app = app.nest_service("/bots/python/component/", ServeDir::new(dir).precompressed_gzip());
     }
     // Browsers must check for a new build each time, or they mix files from two versions.
     let app = app

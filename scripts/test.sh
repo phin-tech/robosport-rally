@@ -8,6 +8,7 @@ data=$(mktemp -d)
 server=
 trap '[ -z "$server" ] || kill $server; rm -rf "$data"' EXIT
 
+scripts/build-engine.sh --check
 $godot --headless --path game --import &
 import=$!
 scripts/get-monty.sh sandbox/bin/monty
@@ -35,12 +36,15 @@ $godot --headless --path game -s tests/test_online.gd -- --server=ws://127.0.0.1
 node scripts/test-api.mjs http://127.0.0.1:8799 > "$data/api.log" 2>&1 & d=$!
 node scripts/test-sandbox.mjs 127.0.0.1:8797 > "$data/sandbox.log" 2>&1 & e=$!
 
+node scripts/test-engine.mjs http://127.0.0.1:8799 > "$data/engine.log" 2>&1 & f=$!
+
 failed=
 wait $a || failed="$failed rules"
 wait $b || failed="$failed sim"
 wait $c || failed="$failed online"
 wait $d || failed="$failed api"
 wait $e || failed="$failed sandbox"
+wait $f || failed="$failed engine"
 cat "$data"/*.log
 [ -z "$failed" ] || { echo "FAILED:$failed"; exit 1; }
 echo "All passed"

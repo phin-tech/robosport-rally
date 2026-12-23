@@ -40,8 +40,8 @@ RUN cargo build --release --locked
 
 FROM rust:1.98-slim-trixie AS sandbox
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip protobuf-compiler
-COPY scripts/get-monty.sh /
-RUN /get-monty.sh /out/monty
+COPY scripts/get-monty.sh scripts/get-monty-web.sh /
+RUN /get-monty.sh /out/monty && /get-monty-web.sh /web-monty
 WORKDIR /src/sandbox
 COPY sandbox .
 RUN cargo build --release --locked && mv target/release/rally-sandbox /out/
@@ -51,7 +51,8 @@ RUN install -d -o 10001 -m 700 /data
 COPY --from=server /src/server/target/release/rally-server /usr/local/bin/
 COPY --from=sandbox /out/ /usr/local/bin/
 COPY --from=web /src/build/web /app/web
-ENV RALLY_MONTY=/usr/local/bin/monty RALLY_ADDR=0.0.0.0:8788 RALLY_WEB_DIR=/app/web RALLY_DATA_DIR=/data
+COPY --from=sandbox /web-monty /app/python
+ENV RALLY_MONTY=/usr/local/bin/monty RALLY_ADDR=0.0.0.0:8788 RALLY_WEB_DIR=/app/web RALLY_PYTHON_DIR=/app/python RALLY_DATA_DIR=/data
 USER 10001
 EXPOSE 8788
 CMD ["rally-server"]

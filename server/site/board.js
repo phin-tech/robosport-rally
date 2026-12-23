@@ -2,17 +2,17 @@
 
 const NS = "http://www.w3.org/2000/svg";
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-const TEAM = ["#e04a3a", "#3f86e0"];
-const KINDS = ["Scout", "Trooper", "Heavy"];
+export const TEAM = ["#e04a3a", "#3f86e0"];
+export const KINDS = ["Scout", "Trooper", "Heavy"];
 export const MODES = ["Rally", "Salvage", "Survival"];
-const LABELS = { uturn: "U-turn", left: "Left", right: "Right", back: "Back", slidel: "Slide left", slider: "Slide right", move1: "Move 1", move2: "Move 2", move3: "Move 3" };
+export const LABELS = { uturn: "U-turn", left: "Left", right: "Right", back: "Back", slidel: "Slide left", slider: "Slide right", move1: "Move 1", move2: "Move 2", move3: "Move 3" };
 const PAUSE = { reg: 150, play: 120, turn: 200, move: 260, bump: 150, belt: 260, gear: 200, fire: 420, die: 250, respawn: 100 };
 
 export const root = document.getElementById("viewer");
 const svg = root.querySelector("svg");
 const find = (s) => root.querySelector(s);
 const buttons = Object.fromEntries([...root.querySelectorAll("[data-do]")].map((b) => [b.dataset.do, b]));
-const el = (name, attrs = {}, parent) => {
+export const el = (name, attrs = {}, parent) => {
   const e = document.createElementNS(NS, name);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
   parent?.append(e);
@@ -150,6 +150,29 @@ function go(turn) {
   buttons.all.textContent = "Play all";
 }
 
+/** Shows what happened, one thing at a time. False if something else took over the board. */
+export async function act(events, me = ++running) {
+  for (const e of events) {
+    if (me !== running) return false;
+    apply(e);
+    if (PAUSE[e.t]) await wait(PAUSE[e.t]);
+    if (e.t === "fire") {
+      shots.replaceChildren();
+      robots.forEach((r) => r.g.querySelector("rect").setAttribute("stroke", "#1d252b"));
+    }
+  }
+  return me === running;
+}
+
+/** Only the board, for a page that has its own controls. */
+export function stage(m) {
+  running++;
+  match = m;
+  drawBoard();
+  settle(m.start);
+  return svg;
+}
+
 export async function play(all) {
   const me = ++running;
   (all ? buttons.all : buttons.play).textContent = "Stop";
@@ -157,16 +180,7 @@ export async function play(all) {
     settle(before(at));
     program();
     await wait(300);
-    for (const e of match.turns[at].events) {
-      if (me !== running) return;
-      apply(e);
-      if (PAUSE[e.t]) await wait(PAUSE[e.t]);
-      if (e.t === "fire") {
-        shots.replaceChildren();
-        robots.forEach((r) => r.g.querySelector("rect").setAttribute("stroke", "#1d252b"));
-      }
-    }
-    if (me !== running) return;
+    if (!(await act(match.turns[at].events, me))) return;
     settle(match.turns[at].state);
     mark(-1);
     if (at === match.turns.length - 1) break;
@@ -200,10 +214,12 @@ export const get = async (path) => {
   return r.json();
 };
 
-buttons.back.onclick = () => go(at - 1);
-buttons.play.onclick = () => (buttons.play.textContent === "Stop" ? go(at) : play(false));
-buttons.all.onclick = () => {
-  if (buttons.all.textContent === "Stop") return go(at);
-  if (at === match.turns.length - 1) at = 0;
-  play(true);
-};
+if (buttons.play) {
+  buttons.back.onclick = () => go(at - 1);
+  buttons.play.onclick = () => (buttons.play.textContent === "Stop" ? go(at) : play(false));
+  buttons.all.onclick = () => {
+    if (buttons.all.textContent === "Stop") return go(at);
+    if (at === match.turns.length - 1) at = 0;
+    play(true);
+  };
+}

@@ -208,8 +208,10 @@ const [, replay] = await call("GET", `/api/matches/${latest.id}`);
 assert.deepEqual(replay.players, latest.players);
 assert.ok(replay.turns.length > 2 && replay.turns[0].events.length > 5 && replay.board.length === 11);
 assert.equal(replay.start.robots.length, 6);
-for (const page of ["/", "/bots", "/bots/bots.js", "/bots/bots.css", "/bots/editor.js", "/bots/example.py", "/bots/blocks.js", "/bots/media/sprites.svg", "/docs/board.js", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
-  assert.equal((await fetch(server + page)).status, 200, page);
+for (const page of ["/", "/puzzles", "/puzzles/puzzles.js", "/puzzles/puzzles.css", "/puzzles/set.js", "/puzzles/solver.js", "/engine.js", "/engine.wasm", "/bots/local.js", "/bots/python/python.js", "/bots/python/worker.js", "/bots", "/bots/bots.js", "/bots/bots.css", "/bots/editor.js", "/bots/example.py", "/bots/blocks.js", "/bots/media/sprites.svg", "/docs/board.js", "/home.js", "/turn.js", "/media/match.mp4", "/docs", "/docs/api", "/docs/api.md", "/docs/viewer.js", "/docs/sample.json"]) {
+  const r = await fetch(server + page);
+  assert.equal(r.status, 200, page);
+  await r.arrayBuffer(); // a body left unread keeps the connection, and this script, going
 }
 let broken; // noted just after the result is
 for (let i = 0; i < 30 && broken?.ranked !== false; i++) {

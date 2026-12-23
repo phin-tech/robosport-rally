@@ -8,7 +8,7 @@ use crate::{
     accounts::{Accounts, Identity, Limiter, Refused},
     caller_is, gone, handle, no,
     places::{Place, Places},
-    planner, room,
+    planner,
     sim::{self, Sim},
 };
 use axum::{
@@ -531,7 +531,7 @@ async fn check(hall: &Hall, code: &str) -> Result<(), (StatusCode, Json<Value>)>
         let sim = Sim::new(mode, mode as u8, 2, 12);
         let mut g = game(mode, mode, 12, json!(sim.board()), 0);
         g["turn"] = 1.into();
-        g["hand"] = room::hand_json(&sim::deal(rand::rng().random_range(1..0x7fff_ffff)));
+        g["hand"] = sim::hand_json(&sim::deal(rand::rng().random_range(1..0x7fff_ffff)));
         g["state"] = sim.state();
         session.ask(&json!({ "game": g })).await?;
     }
@@ -629,7 +629,7 @@ impl Side {
     ) -> Result<sim::Orders, Trouble> {
         if let Some(session) = &mut self.session {
             game["you"] = you.into();
-            game["hand"] = room::hand_json(hand);
+            game["hand"] = sim::hand_json(hand);
             game["last"] = self.last.take();
             match session.ask(&json!({ "game": game })).await {
                 Ok(r) => {
@@ -744,7 +744,7 @@ async fn test_match(
             orders[seat] = side.orders(&mut g, &sim, seat, &hands[seat], seed().into()).await?;
         }
         let events = sim.resolve(&orders, &hands);
-        let shown = room::reveal_json(turn, &orders, &hands, &events, &sim);
+        let shown = sim::reveal_json(turn, &orders, &hands, &events, &sim);
         for side in sides.iter_mut() {
             side.last = json!({"orders": shown["orders"], "hands": shown["hands"], "events": shown["events"]});
         }

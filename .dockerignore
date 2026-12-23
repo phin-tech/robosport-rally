@@ -5,6 +5,7 @@
 !examples/bot.py
 !sandbox
 !scripts/get-monty.sh
+!scripts/get-monty-web.sh
 game/.godot
 server/target
 sandbox/target

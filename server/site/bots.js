@@ -3,6 +3,7 @@
 
 import { MODES, html, load, play, root as viewer } from "/docs/board.js";
 import { editor } from "/bots/editor.js";
+import { test as playHere } from "/bots/local.js";
 
 const $ = (s) => document.querySelector(s);
 const saved = (key, value) => {
@@ -172,9 +173,9 @@ function broke(error) {
 }
 
 /** Runs one thing at a time, with its buttons off meanwhile. */
-async function during(button, doing, where, work) {
+async function during(button, doing, where, work, { account = true } = {}) {
   if (busy) return;
-  if (!me) return login();
+  if (account && !me) return login();
   busy = true;
   const label = button.textContent;
   button.textContent = doing;
@@ -202,6 +203,8 @@ function rival() {
   return { opponent: {}, name: "Built-in bot" };
 }
 
+let pythonReady = false;
+
 function show(title, text) {
   outcome.replaceChildren();
   html("strong", "", title, outcome);
@@ -212,7 +215,7 @@ const scores = (s) => s.join(" to ");
 
 async function test(matches) {
   const button = matches > 1 ? $("#many") : isFull() ? $("#try") : form.querySelector(".go");
-  if (busy || !me) return during(button);
+  if (busy) return;
   if (isFull()) $("#saved").textContent = "Playing a match.";
   await during(button, matches === 1 ? "Testing" : "Playing", outcome, async () => {
     const { opponent, name } = rival();
@@ -223,8 +226,14 @@ async function test(matches) {
     else if (matches === 1) ask.map = Math.floor(Math.random() * 3);
     code.mark();
     output.hidden = viewer.hidden = true;
-    outcome.textContent = matches === 1 ? "Playing a match." : "Playing 18 matches. This can take 20 seconds.";
-    const r = await call("POST", "/api/bot/test", ask);
+    outcome.textContent = pythonReady ? "Playing." : "Getting Python ready. The first time, that's a 9 MB download.";
+    let r;
+    if (opponent.player) r = await call("POST", "/api/bot/test", ask); // their code stays on the server
+    else {
+      if (opponent.version) ask.opponent = await call("GET", `/api/bot/versions/${opponent.version}`);
+      r = await playHere(ask, (n) => { if (matches > 1) outcome.textContent = `Played ${n} of ${matches} matches.`; });
+      pythonReady = true;
+    }
     const failed = r.problems.length;
     if (matches === 1) {
       const title = { won: "Won", lost: "Lost", draw: "A draw", stopped: "Stopped" }[r.result];
@@ -256,7 +265,7 @@ async function test(matches) {
       output.hidden = !failed;
     }
     if (failed) broke(r.problems[0].error);
-  });
+  }, { account: form.against.value.startsWith("player:") });
   if (!isFull()) return;
   const title = outcome.querySelector("strong")?.textContent; // the result itself is behind the editor
   $("#saved").textContent = !title ? outcome.textContent
@@ -377,7 +386,7 @@ async function refresh() {
   }
   $("#title").textContent = me ? me.name : "Your bot";
   $("#account").textContent = me ? "Sign out" : "Sign in";
-  $("#standing").textContent = !me ? "Write it, test it, publish it. The server plays it for you."
+  $("#standing").textContent = !me ? "Write it and test it here. Sign in to publish it, and the server plays it for you."
     : !bot ? "You haven't published a bot yet."
       : `Version ${bot.version} plays. Rated ${bot.rating}, ${bot.ranked ? "in ranked play" : "not in ranked play"}.`;
   $("#rank").hidden = !bot;

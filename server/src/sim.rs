@@ -102,6 +102,14 @@ pub struct CardType {
     pub name: &'static str,
 }
 
+impl CardType {
+    /// Its lowest priority, or the next few up.
+    #[allow(dead_code)] // for puzzles, which are in `engine/`
+    pub fn lowest(&self, up: i32) -> i32 {
+        self.pri + up * self.gap
+    }
+}
+
 const fn card(
     name: &'static str,
     label: &'static str,
@@ -257,6 +265,17 @@ pub fn read_orders(v: &Value, hand: &[Card]) -> Orders {
     out
 }
 
+/// A hand as it's sent out, with each card's name to save looking it up.
+pub fn hand_json(hand: &[Card]) -> Value {
+    hand.iter().map(|c| json!({"type": c.kind, "pri": c.pri, "name": CARDS[c.kind].name})).collect()
+}
+
+/// Everything about a turn that has been played.
+pub fn reveal_json(turn: u32, orders: &[Orders], hands: &[Vec<Card>], events: &[Value], sim: &Sim) -> Value {
+    let hands: Vec<Value> = hands.iter().map(|h| hand_json(h)).collect();
+    json!({"turn": turn, "orders": orders, "hands": hands, "events": events, "state": sim.state()})
+}
+
 // --- The game ---
 
 #[derive(Clone, Debug)]
@@ -383,6 +402,27 @@ impl Sim {
         s
     }
 
+    /// One turn on a board that somebody made up. A robot that isn't there counts as destroyed.
+    #[allow(dead_code)] // for puzzles, which are in `engine/`
+    pub fn puzzle(
+        mode: u8,
+        tiles: Vec<u8>,
+        crates: BTreeMap<usize, i32>,
+        salvage: IndexSet<usize>,
+        robots: &[Option<(usize, usize)>; SQUAD * 2],
+    ) -> Self {
+        let mut s = Sim { tiles, crates, salvage, ..Sim::new(0, mode, 2, 1) };
+        for (r, placed) in s.robots.iter_mut().zip(robots) {
+            r.alive = placed.is_some();
+            if let Some((square, dir)) = *placed {
+                ((r.x, r.y), r.dir, r.home) = (at(square), dir, square);
+            } else {
+                r.hp = 0;
+            }
+        }
+        s
+    }
+
     /// The board as rows of characters. Crates, salvage and robots aren't on it: they're in `state`.
     pub fn board(&self) -> Vec<String> {
         self.tiles.chunks(W as usize).map(|row| String::from_utf8_lossy(row).into_owned()).collect()
@@ -448,6 +488,13 @@ impl Sim {
             self.end_turn();
         }
         std::mem::take(&mut self.events)
+    }
+
+    /// One register with nobody watching, for searching through programs.
+    #[allow(dead_code)] // for puzzles, which are in `engine/`
+    pub fn quiet_register(&mut self, reg: usize, orders: &[Orders], hands: &[Vec<Card>]) {
+        self.register(reg, orders, hands);
+        self.events.clear();
     }
 
     fn register(&mut self, reg: usize, orders: &[Orders], hands: &[Vec<Card>]) {

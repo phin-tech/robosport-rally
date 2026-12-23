@@ -5,6 +5,7 @@
   "devDependencies": {
     "@codemirror/lang-python": "6.2.1",
     "@codemirror/lint": "^6.8.0",
+    "@pydantic/monty": "^1.7.0",
     "blockly": "^13.5.1",
     "codemirror": "6.0.2",
     "esbuild": "^0.25.0"

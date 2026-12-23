@@ -1,4 +1,4 @@
-//! The web pages around the game: a front page, and the documentation. That's a guide to bots written for the
+//! The web pages around the game: a front page, puzzles, the bot editor, and the documentation. That's a guide to bots written for the
 //! web, and docs/API.md as a page beside it.
 
 use crate::Hall;
@@ -45,11 +45,21 @@ pub fn routes() -> Router<Arc<Hall>> {
         .route("/media/rally.jpg", media("image/jpeg", include_bytes!("../site/media/rally.jpg")))
         .route("/media/salvage.jpg", media("image/jpeg", include_bytes!("../site/media/salvage.jpg")))
         .route("/media/survival.jpg", media("image/jpeg", include_bytes!("../site/media/survival.jpg")))
+        .route("/puzzles", get(|| async { Html(include_str!("../site/puzzles.html")) }))
+        .route("/puzzles/puzzles.css", file("text/css", include_bytes!("../site/puzzles.css")))
+        .route("/puzzles/puzzles.js", file("text/javascript", include_bytes!("../site/puzzles.js")))
+        .route("/puzzles/set.js", file("text/javascript", include_bytes!("../site/set.js")))
+        .route("/puzzles/solver.js", file("text/javascript", include_bytes!("../site/solver.js")))
         .route("/bots", get(|| async { Html(include_str!("../site/bots.html")) }))
         .route("/bots/bots.css", file("text/css", include_bytes!("../site/bots.css")))
         .route("/bots/bots.js", file("text/javascript", include_bytes!("../site/bots.js")))
         .route("/bots/editor.js", file("text/javascript", include_bytes!("../site/editor.js")))
         .route("/bots/blocks.js", file("text/javascript", include_bytes!("../site/blocks.js")))
+        .route("/bots/local.js", file("text/javascript", include_bytes!("../site/local.js")))
+        .route("/bots/python/python.js", file("text/javascript", include_bytes!("../site/python.js")))
+        .route("/bots/python/worker.js", file("text/javascript", include_bytes!("../site/python-worker.js")))
+        .route("/engine.js", file("text/javascript", include_bytes!("../site/engine.js")))
+        .route("/engine.wasm", file("application/wasm", include_bytes!("../site/engine.wasm")))
         .route("/bots/media/{name}", get(blockly_media))
         .route("/bots/example.py", file("text/x-python; charset=utf-8", include_bytes!("../../examples/bot.py")))
         .route("/docs", get(|| async { Html(include_str!("../site/guide.html")) }))

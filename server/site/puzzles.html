@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puzzles: Robosport Rally</title>
+<meta name="description" content="One turn, a few cards, and a rival with a plan. Solve them, or build your own and send the link.">
+<meta property="og:title" content="A Robosport Rally puzzle">
+<meta property="og:description" content="One turn, a few cards, and a rival with a plan.">
+<meta property="og:image" content="https://rally.phin.tech/media/match.jpg">
+<link rel="icon" href="/game/index.icon.png">
+<link rel="stylesheet" href="/docs/site.css">
+<link rel="stylesheet" href="/puzzles/puzzles.css">
+<body class="puzzles">
+<header class="top">
+  <a class="name" href="/">Robosport Rally</a>
+  <a href="/puzzles" aria-current="page">Puzzles</a>
+  <a href="/bots">Your bot</a>
+  <a href="/docs">Bot guide</a>
+  <a href="/game/">Play</a>
+</header>
+<main>
+  <nav class="shelf" aria-label="Puzzles"><ol id="list"></ol><button id="build">Build a puzzle</button></nav>
+  <div class="heading"><h1 id="name"></h1><p id="goal"></p></div>
+  <div class="table">
+    <div class="board" id="viewer"><svg viewBox="0 0 600 440" tabindex="0" role="application" aria-label="The board"></svg><p class="where" role="status"></p></div>
+    <div class="side">
+      <div id="settings" hidden>
+        <label>Name <input id="title" maxlength="60" placeholder="Untitled puzzle"></label>
+        <label>To win <select id="aim"><option value="checkpoints">Touch the checkpoints in order</option><option value="scrap">Collect all the scrap</option><option value="destroy">Destroy every blue robot</option></select></label>
+        <label class="tick"><input type="checkbox" id="safe"> without losing a red robot</label>
+        <label class="tick"><input type="checkbox" id="cards-only"> with cards only, no actions</label>
+        <label class="tick"><input type="checkbox" id="shown"> show blue's program from the start</label>
+      </div>
+      <section id="tools" aria-label="Pieces" hidden></section>
+      <section id="yours" aria-label="Your program"></section>
+      <section id="hand" aria-label="Cards and actions"></section>
+      <section id="theirs" aria-label="Blue's program"></section>
+      <div class="controls">
+        <button id="run" class="go">Run</button>
+        <button id="clear">Clear</button>
+        <button id="check" class="go" hidden>Check it</button>
+        <button id="try" hidden>Try it</button>
+        <button id="share" hidden>Copy link</button>
+        <button id="undo" hidden>Undo</button>
+        <button id="next" class="go" hidden>Next puzzle</button>
+        <button id="edit" hidden>Change this puzzle</button>
+      </div>
+      <p id="says" role="status"></p>
+    </div>
+  </div>
+</main>
+<script src="/puzzles/puzzles.js" type="module"></script>
+</body>
+</html>
